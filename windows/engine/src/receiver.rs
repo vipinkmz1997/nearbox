@@ -385,6 +385,11 @@ async fn receive_data(
                 let pause = control.is_pause();
                 if let Some(c) = cur.as_mut() { if let Some(f) = c.file.as_mut() { let _ = f.flush().await; } }
                 let _ = write_msg(wr, &Msg::Cancel { reason: if pause { "pause".into() } else { "user".into() } }).await;
+                // Keep reading briefly so the sender sees our cancel before the connection closes
+                // (closing with unread data makes some systems, notably Windows, reset the connection
+                // and drop the cancel message).
+                let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+                while let Ok(Ok(_)) = tokio::time::timeout_at(deadline, read_frame(rd, &mut buf)).await {}
                 return Err(Error::Cancelled { pause });
             }
             f = tokio::time::timeout(Duration::from_secs(MSG_SECS), read_frame(rd, &mut buf)) => match f {
