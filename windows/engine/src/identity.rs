@@ -34,7 +34,10 @@ impl Identity {
         let k = dir.join("identity.key");
         if let (Ok(cert), Ok(key)) = (std::fs::read(&c), std::fs::read(&k)) {
             if let Ok(id) = Identity::from_parts(cert, key) {
-                return Ok(id);
+                // Only keep it if TLS can actually use the key.
+                if crate::tls::server_config(&id).is_ok() {
+                    return Ok(id);
+                }
             }
         }
         std::fs::create_dir_all(dir)?;

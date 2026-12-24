@@ -1,0 +1,135 @@
+package app.nearbox.core
+
+import java.io.Closeable
+import java.util.concurrent.ConcurrentHashMap
+
+object Protocol {
+    const val VERSION = 1L
+    const val TCP_PORT = 53870
+    const val UDP_PORT = 53871
+    const val MULTICAST = "239.255.53.87"
+    const val CHUNK = 1 shl 20
+    const val MAX_JSON = 16 shl 20
+    const val MAX_FILES = 100_000
+    const val MAX_DIRS = 10_000
+}
+
+enum class DevType(val wire: String) {
+    PC("pc"), ANDROID("android");
+
+    companion object {
+        fun parse(s: String?) = if (s == "android") ANDROID else PC
+    }
+}
+
+class LocalInfo(
+    @Volatile var name: String,
+    val dev: DevType,
+    @Volatile var qrToken: String = "",
+)
+
+data class PeerInfo(val id: String, val name: String, val dev: DevType, val addr: String)
+
+data class OfferFile(val path: String, val size: Long, val mtime: Long = 0)
+
+enum class Direction { SEND, RECEIVE }
+
+data class Progress(
+    val transferId: String,
+    val direction: Direction,
+    val bytesDone: Long,
+    val bytesTotal: Long,
+    val filesDone: Int,
+    val filesTotal: Int,
+    val currentFile: String,
+    val speedBps: Double,
+)
+
+sealed class Outcome {
+    object Completed : Outcome()
+    object Partial : Outcome()
+    data class Declined(val reason: String) : Outcome()
+    object Cancelled : Outcome()
+    object Paused : Outcome()
+    data class Failed(val message: String) : Outcome()
+
+    val kind: String get() = when (this) {
+        Completed -> "completed"; Partial -> "partial"; is Declined -> "declined"
+        Cancelled -> "cancelled"; Paused -> "paused"; is Failed -> "failed"
+    }
+}
+
+data class FileResult(val path: String, val savedAs: String?, val size: Long, val ok: Boolean, val error: String?)
+
+data class TransferReport(
+    val transferId: String,
+    val direction: Direction,
+    val peer: PeerInfo?,
+    val outcome: Outcome,
+    val files: List<FileResult>,
+    val bytesTotal: Long,
+    val bytesTransferred: Long,
+    val elapsedMs: Long,
+)
+
+/** An incoming offer waiting for the user's answer: call [respond] exactly once. */
+class IncomingOffer(
+    val transferId: String,
+    val peer: PeerInfo,
+    val sas: String,
+    val qrVerified: Boolean,
+    val files: List<OfferFile>,
+    val emptyDirs: Int,
+    val totalBytes: Long,
+    val alreadyHaveBytes: Long,
+    val respond: (accept: Boolean) -> Unit,
+)
+
+/** Everything the engine tells the app. Callbacks arrive on engine threads. */
+interface EngineListener {
+    fun onOffer(offer: IncomingOffer) {}
+    fun onOfferWithdrawn(transferId: String) {}
+    fun onConnected(transferId: String, peer: PeerInfo, sas: String) {}
+    fun onAccepted(transferId: String) {}
+    fun onStarted(transferId: String, peer: PeerInfo, direction: Direction, bytesTotal: Long, filesTotal: Int) {}
+    fun onProgress(p: Progress) {}
+    fun onFinished(r: TransferReport) {}
+}
+
+class NearboxException(message: String, val kind: Kind = Kind.PROTOCOL) : Exception(message) {
+    enum class Kind { PROTOCOL, TIMEOUT, WRONG_PEER, DECLINED, CANCELLED, PAUSED, PEER_CANCELLED, PEER_PAUSED }
+}
+
+/** Cancel or pause a running transfer from any thread. */
+class Control {
+    @Volatile var cancelled = false
+        private set
+    @Volatile var pause = false
+        private set
+    @Volatile private var onCancel: (() -> Unit)? = null
+
+    fun cancel(pause: Boolean) {
+        this.pause = pause
+        cancelled = true
+        onCancel?.let { runCatching { it() } }
+    }
+
+    fun onCancel(f: (() -> Unit)?) {
+        onCancel = f
+        if (cancelled && f != null) runCatching { f() }
+    }
+
+    fun check() {
+        if (cancelled) throw NearboxException(if (pause) "paused" else "cancelled", if (pause) NearboxException.Kind.PAUSED else NearboxException.Kind.CANCELLED)
+    }
+}
+
+class Controls {
+    private val map = ConcurrentHashMap<String, Control>()
+    fun register(id: String): Control = Control().also { map[id] = it }
+    fun remove(id: String) { map.remove(id) }
+    fun cancel(id: String, pause: Boolean): Boolean = map[id]?.let { it.cancel(pause); true } ?: false
+    val active: Int get() = map.size
+}
+
+internal fun closeQuietly(c: Closeable?) { runCatching { c?.close() } }

@@ -1,0 +1,156 @@
+package app.nearbox.core
+
+import java.io.File
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.TimeUnit
+import kotlin.io.path.createTempDirectory
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertTrue
+
+class TransferTest {
+    private class Rx(val policy: Policy) {
+        enum class Kind { ACCEPT, DECLINE, STOP }
+        data class Policy(val kind: Kind, val after: Long = 0, val pause: Boolean = false)
+
+        val dir: File = File(createTempDirectory().toFile(), "inbox")
+        val id = Identity.generate()
+        val reports = LinkedBlockingQueue<TransferReport>()
+        val sas = LinkedBlockingQueue<String>()
+        @Volatile var current = policy
+        val controls = Controls()
+        val receiver = Receiver(id, LocalInfo("Test PC", DevType.PC), { FileReceiveStore(dir) }, object : EngineListener {
+            override fun onOffer(offer: IncomingOffer) { sas.add(offer.sas); offer.respond(current.kind != Kind.DECLINE) }
+            override fun onProgress(p: Progress) {
+                if (current.kind == Kind.STOP && p.bytesDone >= current.after) controls.cancel(p.transferId, current.pause)
+            }
+            override fun onFinished(r: TransferReport) { reports.add(r) }
+        }, controls)
+        val port = receiver.start(0)
+        fun report(): TransferReport = reports.poll(60, TimeUnit.SECONDS) ?: error("no receiver report")
+    }
+
+    private val sender = Sender(Identity.generate(), LocalInfo("Test Phone", DevType.ANDROID))
+
+    private fun random(f: File, size: Int, seed: Int) {
+        f.parentFile.mkdirs()
+        val r = java.util.Random(seed.toLong())
+        f.writeBytes(ByteArray(size).also { r.nextBytes(it) })
+    }
+
+    private fun hash(f: File) = Crypto.sha256Hex(f.readBytes())
+
+    private fun send(rx: Rx, paths: List<File>, tid: String = Crypto.randomHex(16), expect: String? = null, slow: SendSource.() -> SendSource = { this }): Pair<TransferReport, String?> {
+        val (files, dirs) = collectFiles(paths)
+        var sas: String? = null
+        val r = sender.send(SendRequest("127.0.0.1", rx.port, tid, files.map { it.slow() }, dirs, expect), object : EngineListener {
+            override fun onConnected(transferId: String, peer: PeerInfo, s: String) { sas = s }
+        })
+        return r to sas
+    }
+
+    /** Wraps a source so it is read slowly (makes cancel/pause tests deterministic). */
+    private class Slow(val s: SendSource) : SendSource by s {
+        override fun open(offset: Long) = object : java.io.FilterInputStream(s.open(offset)) {
+            override fun read(b: ByteArray, off: Int, len: Int): Int { Thread.sleep(20); return super.read(b, off, minOf(len, 512 * 1024)) }
+        }
+    }
+
+    @Test fun foldersArriveIntact() {
+        val rx = Rx(Rx.Policy(Rx.Kind.ACCEPT))
+        val src = createTempDirectory().toFile()
+        random(File(src, "photo.jpg"), 300_000, 1)
+        random(File(src, "Trip/day 1/a.bin"), 2_500_000, 2)
+        File(src, "Trip/empty.txt").writeBytes(ByteArray(0))
+        File(src, "Trip/nothing here").mkdirs()
+        val (r, sas) = send(rx, listOf(File(src, "photo.jpg"), File(src, "Trip")), expect = rx.id.deviceId)
+        assertEquals(Outcome.Completed, r.outcome)
+        assertEquals(Outcome.Completed, rx.report().outcome)
+        for (p in listOf("photo.jpg", "Trip/day 1/a.bin", "Trip/empty.txt")) assertEquals(hash(File(src, p)), hash(File(rx.dir, p)), p)
+        assertTrue(File(rx.dir, "Trip/nothing here").isDirectory)
+        assertEquals(sas, rx.sas.poll())
+        assertTrue(File(rx.dir, ".nearbox-parts").listFiles()!!.isEmpty())
+    }
+
+    @Test fun neverOverwrites() {
+        val rx = Rx(Rx.Policy(Rx.Kind.ACCEPT))
+        val src = createTempDirectory().toFile()
+        random(File(src, "photo.jpg"), 1000, 1)
+        random(File(src, "Trip/a.jpg"), 1000, 2)
+        repeat(3) {
+            assertEquals(Outcome.Completed, send(rx, listOf(File(src, "photo.jpg"), File(src, "Trip"))).first.outcome)
+            rx.report()
+        }
+        for (n in listOf("photo.jpg", "photo (1).jpg", "photo (2).jpg", "Trip/a.jpg", "Trip (1)/a.jpg", "Trip (2)/a.jpg"))
+            assertTrue(File(rx.dir, n).isFile, n)
+    }
+
+    @Test fun declineAndWrongPeer() {
+        val rx = Rx(Rx.Policy(Rx.Kind.DECLINE))
+        val src = createTempDirectory().toFile()
+        random(File(src, "x.bin"), 100, 1)
+        assertEquals(Outcome.Declined("declined"), send(rx, listOf(File(src, "x.bin"))).first.outcome)
+        rx.report()
+        assertFalse(File(rx.dir, "x.bin").exists())
+        val r = send(rx, listOf(File(src, "x.bin")), expect = "ab".repeat(32)).first
+        assertTrue(r.outcome is Outcome.Failed)
+    }
+
+    @Test fun receiverCancelDeletesPartials() {
+        val rx = Rx(Rx.Policy(Rx.Kind.STOP, after = 3L shl 20))
+        val src = createTempDirectory().toFile()
+        random(File(src, "big.bin"), 16 shl 20, 7)
+        val r = send(rx, listOf(File(src, "big.bin"))) { Slow(this) }.first
+        assertEquals(Outcome.Cancelled, r.outcome)
+        assertEquals(Outcome.Cancelled, rx.report().outcome)
+        assertFalse(File(rx.dir, "big.bin").exists())
+        assertEquals(0, File(rx.dir, ".nearbox-parts").listFiles()!!.count { it.name.endsWith(".part") })
+    }
+
+    @Test fun pauseThenResume() {
+        val rx = Rx(Rx.Policy(Rx.Kind.STOP, after = 6L shl 20, pause = true))
+        val src = createTempDirectory().toFile()
+        random(File(src, "Album/first.bin"), 2 shl 20, 1)
+        random(File(src, "Album/second.bin"), 16 shl 20, 2)
+        val tid = Crypto.randomHex(16)
+        assertEquals(Outcome.Paused, send(rx, listOf(File(src, "Album")), tid) { Slow(this) }.first.outcome)
+        assertEquals(Outcome.Paused, rx.report().outcome)
+        rx.current = Rx.Policy(Rx.Kind.ACCEPT)
+        val r2 = send(rx, listOf(File(src, "Album")), tid).first
+        assertEquals(Outcome.Completed, r2.outcome)
+        assertTrue(r2.bytesTransferred < (18L shl 20) - (3L shl 20), "resent ${r2.bytesTransferred}")
+        rx.report()
+        assertEquals(hash(File(src, "Album/second.bin")), hash(File(rx.dir, "Album/second.bin")))
+        assertFalse(File(rx.dir, "Album/first (1).bin").exists())
+        assertFalse(File(rx.dir, "Album (1)").exists())
+    }
+
+    @Test fun senderCancel() {
+        val rx = Rx(Rx.Policy(Rx.Kind.ACCEPT))
+        val src = createTempDirectory().toFile()
+        random(File(src, "big.bin"), 16 shl 20, 3)
+        val (files, _) = collectFiles(listOf(File(src, "big.bin")))
+        val control = Control()
+        val r = sender.send(SendRequest("127.0.0.1", rx.port, files = files.map { Slow(it) }), object : EngineListener {
+            override fun onProgress(p: Progress) { if (p.bytesDone > 2L shl 20) control.cancel(false) }
+        }, control)
+        assertEquals(Outcome.Cancelled, r.outcome)
+        assertEquals(Outcome.Cancelled, rx.report().outcome)
+        assertFalse(File(rx.dir, "big.bin").exists())
+    }
+
+    @Test fun maliciousOfferIsRejected() {
+        val rx = Rx(Rx.Policy(Rx.Kind.ACCEPT))
+        for (evil in listOf("../evil.txt", "a/../../evil.txt", "/etc/evil.txt", "C:\\evil.txt")) {
+            val src = object : SendSource {
+                override val rel = evil; override val size = 4L; override val mtime = 0L
+                override fun open(offset: Long) = "evil".byteInputStream()
+            }
+            val r = sender.send(SendRequest("127.0.0.1", rx.port, files = listOf(src)), null)
+            assertEquals(Outcome.Declined("invalid"), r.outcome, evil)
+        }
+        assertFalse(File(rx.dir.parentFile, "evil.txt").exists())
+        assertTrue(rx.sas.isEmpty())
+    }
+}
