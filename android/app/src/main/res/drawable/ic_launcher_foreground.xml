@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
+    <!-- outer wave -->
+    <path android:pathData="M37.3,46.8 A19,19 0 0,1 70.7,46.8" android:strokeColor="#99FFFFFF" android:strokeWidth="3" android:strokeLineCap="round" />
+    <!-- beam joining two devices -->
+    <path android:pathData="M42.4,58 A11.6,11.6 0 0,1 65.6,58" android:strokeColor="#FFFFFFFF" android:strokeWidth="4.2" />
+    <path android:pathData="M42.4,58m-4.3,0a4.3,4.3 0 1,0 8.6,0a4.3,4.3 0 1,0 -8.6,0" android:fillColor="#FFFFFFFF" />
+    <path android:pathData="M65.6,58m-4.3,0a4.3,4.3 0 1,0 8.6,0a4.3,4.3 0 1,0 -8.6,0" android:fillColor="#FFFFFFFF" />
+</vector>
