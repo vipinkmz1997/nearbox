@@ -220,5 +220,5 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           ls -R dist
-          gh release create "$GITHUB_REF_NAME" --title "Nearbox $GITHUB_REF_NAME" --notes-file docs/release-notes.md \
+          gh release create "$GITHUB_REF_NAME" --draft --title "Nearbox $GITHUB_REF_NAME" --notes-file docs/release-notes.md \
             dist/nearbox-android/Nearbox.apk dist/nearbox-windows/*.exe
