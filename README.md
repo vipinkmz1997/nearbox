@@ -9,8 +9,10 @@ no cloud, no account: files go straight from one device to the other over Wi-Fi,
 
 ## Download
 
-Builds come from GitHub Actions on every push to `main`. Tagged versions are published under
-**Releases** with `Nearbox.apk` (Android) and `Nearbox_x.y.z_x64-setup.exe` (Windows).
+Every push to `main` builds both apps in GitHub Actions: open **Actions → build** (newest green
+run) and download the artifacts **nearbox-windows** (`Nearbox_x.y.z_x64-setup.exe`) and
+**nearbox-android** (`Nearbox.apk`). Pushing a `v*` tag also creates a draft GitHub release
+with both files.
 
 - How to install and what to try first: [`docs/testing-guide.md`](docs/testing-guide.md)
 - What's done, what's tested, what's next: [`docs/progress.md`](docs/progress.md)
