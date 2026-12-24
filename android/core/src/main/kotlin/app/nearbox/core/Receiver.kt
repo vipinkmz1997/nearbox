@@ -193,8 +193,10 @@ class Receiver(
         listener.onStarted(transferId, p.peer, Direction.RECEIVE, total, files.size)
         val meter = Meter(transferId, Direction.RECEIVE, total, files.size, listener)
         control.onCancel {
+            // Tell the sender; the receive loop then drains briefly before the socket closes, so the
+            // message isn't lost to a connection reset. A stuck connection is closed after a grace period.
             runCatching { w.msg(mapOf("t" to "cancel", "reason" to if (control.pause) "pause" else "user")) }
-            closeQuietly(sock)
+            Thread { Thread.sleep(3000); closeQuietly(sock) }.apply { isDaemon = true }.start()
         }
         var outcome: Outcome
         var results: List<FileResult> = emptyList()
@@ -204,6 +206,12 @@ class Receiver(
             if (allOk) session.complete()
             outcome = if (allOk) Outcome.Completed else Outcome.Partial
         } catch (e: Throwable) {
+            if (control.cancelled) {
+                val end = System.currentTimeMillis() + 2000
+                while (System.currentTimeMillis() < end) {
+                    when (val f = r.next(100)) { is Frame.Data -> f.release(); is Frame.End -> break; else -> {} }
+                }
+            }
             outcome = when {
                 control.cancelled -> { if (!control.pause) session.discardAll(); if (control.pause) Outcome.Paused else Outcome.Cancelled }
                 e is NearboxException && e.kind == NearboxException.Kind.PEER_PAUSED -> Outcome.Paused
@@ -236,8 +244,15 @@ class Receiver(
         var done: Existing.Done? = null
         try {
             while (true) {
+                var f: Frame? = null
+                var waited = 0L
+                while (f == null) {
+                    control.check()
+                    f = r.next(250)
+                    waited += 250
+                    if (f == null && waited >= 60_000) throw NearboxException("timed out waiting for data", NearboxException.Kind.TIMEOUT)
+                }
                 control.check()
-                val f = r.next(60_000) ?: throw NearboxException("timed out waiting for data", NearboxException.Kind.TIMEOUT)
                 when (f) {
                     is Frame.End -> { control.check(); throw NearboxException(f.error?.message ?: "connection closed") }
                     is Frame.Data -> {
