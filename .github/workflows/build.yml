@@ -87,6 +87,28 @@ jobs:
         shell: bash
         run: python tools/ci/annotate.py /tmp/log.txt
 
+  ui-preview:
+    name: Windows UI screenshots
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Render the UI with sample data
+        run: |
+          sed 's#<script src="app.js"></script>#<script src="../../tools/ui-preview/mock-tauri.js"></script><script src="app.js"></script>#' windows/ui/index.html > windows/ui/preview.html
+          npm init -y > /dev/null && npm install playwright@1 > /dev/null 2>&1 && npx playwright install --with-deps chromium > /dev/null 2>&1
+          node tools/ui-preview/shoot.mjs /tmp/screens
+      - name: Publish to the ui-preview branch
+        run: |
+          cd /tmp/screens
+          git init -q && git checkout -q -b ui-preview
+          git config user.name "nearbox-ci" && git config user.email "ci@nearbox.invalid"
+          git add . && git commit -qm "UI screenshots for ${GITHUB_SHA::7}"
+          git push -qf "https://x-access-token:${{ github.token }}@github.com/${GITHUB_REPOSITORY}.git" ui-preview
+
   android:
     name: Android app (APK)
     runs-on: ubuntu-latest
@@ -133,6 +155,55 @@ jobs:
       - name: Report failure
         if: failure()
         run: python3 tools/ci/annotate.py /tmp/log.txt
+
+  android-e2e:
+    name: Android end-to-end (emulator vs PC engine)
+    needs: [android]
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: windows -> target
+      - name: Build the PC engine CLI
+        working-directory: windows
+        run: cargo build --release -p nearbox-engine --bin nearbox-cli
+      - uses: actions/download-artifact@v4
+        with:
+          name: nearbox-android
+          path: dist
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Run on an Android 14 emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          target: google_apis
+          arch: x86_64
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none -camera-front none
+          script: bash tools/android-e2e/run.sh dist/Nearbox.apk windows/target/release/nearbox-cli /tmp/ashots > /tmp/e2e.log 2>&1; rc=$?; cat /tmp/e2e.log; exit $rc
+      - name: Summary
+        if: always()
+        run: |
+          python3 - <<'PY'
+          t = open('/tmp/e2e.log', errors='replace').read() if __import__('os').path.exists('/tmp/e2e.log') else 'no log'
+          print('::notice title=android e2e::' + t[-3800:].replace('%','%25').replace('\r','').replace('\n','%0A'))
+          PY
+      - name: Publish screenshots to the android-preview branch
+        if: always() && github.event_name == 'push'
+        run: |
+          [ -d /tmp/ashots ] || exit 0
+          cd /tmp/ashots
+          git init -q && git checkout -q -b android-preview
+          git config user.name "nearbox-ci" && git config user.email "ci@nearbox.invalid"
+          git add . && git commit -qm "Android screenshots for ${GITHUB_SHA::7}" || exit 0
+          git push -qf "https://x-access-token:${{ github.token }}@github.com/${GITHUB_REPOSITORY}.git" android-preview
 
   release:
     name: Publish release
