@@ -1,0 +1,40 @@
+[package]
+name = "nearbox-engine"
+description = "Nearbox transfer engine: discovery, pairing and encrypted file transfer (protocol v1)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "nearbox-cli"
+path = "src/bin/nearbox-cli.rs"
+
+[[bin]]
+name = "nb-faultproxy"
+path = "src/bin/nb-faultproxy.rs"
+
+[dependencies]
+tokio = { version = "1.55", features = ["rt-multi-thread", "net", "fs", "io-util", "macros", "time", "sync"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
+ring = "0.17"
+rcgen = { version = "0.14", default-features = false, features = ["ring", "crypto"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+hex = "0.4"
+tokio-util = "0.7"
+socket2 = { version = "0.6", features = ["all"] }
+if-addrs = "0.16"
+log = "0.4"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem", "Win32_Foundation"] }
+
+[dev-dependencies]
+tempfile = "3"

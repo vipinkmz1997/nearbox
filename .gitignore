@@ -1,0 +1,11 @@
+target/
+build/
+.gradle/
+local.properties
+*.iml
+.idea/
+.nearbox-cli/
+node_modules/
+windows/src-tauri/gen/
+*.keystore
+*.jks

@@ -1,0 +1,67 @@
+[
+ {
+  "name": "photo.jpg",
+  "existing": [],
+  "out": "photo.jpg"
+ },
+ {
+  "name": "photo.jpg",
+  "existing": [
+   "photo.jpg"
+  ],
+  "out": "photo (1).jpg"
+ },
+ {
+  "name": "photo.jpg",
+  "existing": [
+   "photo.jpg",
+   "photo (1).jpg"
+  ],
+  "out": "photo (2).jpg"
+ },
+ {
+  "name": "photo.jpg",
+  "existing": [
+   "photo.jpg",
+   "photo (1).jpg",
+   "photo (3).jpg"
+  ],
+  "out": "photo (2).jpg"
+ },
+ {
+  "name": "archive.tar.gz",
+  "existing": [
+   "archive.tar.gz"
+  ],
+  "out": "archive.tar (1).gz"
+ },
+ {
+  "name": ".bashrc",
+  "existing": [
+   ".bashrc"
+  ],
+  "out": ".bashrc (1)"
+ },
+ {
+  "name": "README",
+  "existing": [
+   "README"
+  ],
+  "out": "README (1)"
+ },
+ {
+  "name": "Trip",
+  "existing": [
+   "Trip",
+   "Trip (1)"
+  ],
+  "out": "Trip (2)"
+ },
+ {
+  "name": "a.",
+  "existing": [
+   "a."
+  ],
+  "out": "a (1)."
+ }
+]
