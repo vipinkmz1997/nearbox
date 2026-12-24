@@ -1,0 +1,381 @@
+// Nearbox for Windows: UI. Talks to the Rust side through Tauri commands and events.
+"use strict";
+
+const T = window.__TAURI__;
+const invoke = (cmd, args) => T.core.invoke(cmd, args || {});
+const listen = (ev, f) => T.event.listen(ev, f);
+
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+
+const ICONS = {
+  pc: '<svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg>',
+  android: '<svg viewBox="0 0 24 24"><rect x="6" y="2" width="12" height="20" rx="3"/><path d="M11 18h2"/></svg>',
+  up: '<svg viewBox="0 0 24 24"><path d="M12 19V5M5 12l7-7 7 7"/></svg>',
+  down: '<svg viewBox="0 0 24 24"><path d="M12 5v14M19 12l-7 7-7-7"/></svg>',
+};
+
+let S = null; // last state from Rust
+let selectedDevice = null;
+let pendingPaths = []; // chosen files waiting for a device
+let hoverDevice = null;
+
+function fmtBytes(n) {
+  if (!n && n !== 0) return "";
+  const u = ["B", "KB", "MB", "GB", "TB"];
+  let i = 0;
+  let v = n;
+  while (v >= 1000 && i < u.length - 1) { v /= 1000; i++; }
+  return (i === 0 ? v : v.toFixed(v < 10 ? 2 : v < 100 ? 1 : 0)) + " " + u[i];
+}
+function fmtSpeed(bps) { return bps > 0 ? (bps / 1e6).toFixed(bps < 1e7 ? 1 : 0) + " MB/s" : ""; }
+function fmtEta(left, bps) {
+  if (!(bps > 0) || left <= 0) return "";
+  const s = Math.round(left / bps);
+  if (s < 60) return s + " s left";
+  if (s < 3600) return Math.floor(s / 60) + " min " + (s % 60) + " s left";
+  return Math.floor(s / 3600) + " h " + Math.floor((s % 3600) / 60) + " min left";
+}
+function ago(ms) {
+  const s = Math.max(0, (Date.now() - ms) / 1000);
+  if (s < 60) return "just now";
+  if (s < 3600) return Math.floor(s / 60) + " min ago";
+  if (s < 86400) return Math.floor(s / 3600) + " h ago";
+  return new Date(ms).toLocaleDateString();
+}
+function code(sas) { return sas ? sas.slice(0, 3) + " " + sas.slice(3) : ""; }
+
+function toast(msg, ms = 3800) {
+  const el = document.createElement("div");
+  el.className = "toast";
+  el.textContent = msg;
+  $("toasts").appendChild(el);
+  setTimeout(() => el.remove(), ms);
+}
+
+function applyTheme() {
+  const t = S?.settings?.theme || "system";
+  const dark = t === "dark" || (t === "system" && matchMedia("(prefers-color-scheme: dark)").matches);
+  document.documentElement.classList.toggle("dark", dark);
+}
+matchMedia("(prefers-color-scheme: dark)").addEventListener("change", applyTheme);
+
+// ---------- rendering ----------
+
+function renderTop() {
+  const me = S.me;
+  const addr = me.addresses?.[0] ? " · " + me.addresses[0] : "";
+  $("me").textContent = me.name + addr;
+  const mode = S.settings.receive_mode;
+  const label = { everyone: "Ready to receive", trusted: "Trusted devices only", off: "Not receiving" }[mode];
+  const dot = { everyone: "dot", trusted: "dot trusted", off: "dot off" }[mode];
+  $("statusPill").innerHTML = `<span class="${dot}"></span>${esc(label)}`;
+  $("recvMode").textContent = mode === "off" ? "Receiving is off" : "";
+  $("saveDirBtn").textContent = S.settings.receive_dir;
+  $("saveDirBtn").title = S.settings.receive_dir;
+  $("qr").innerHTML = S.pair?.svg || "";
+}
+
+function renderDevices() {
+  const el = $("devices");
+  const list = S.devices || [];
+  if (selectedDevice && !list.some((d) => d.id === selectedDevice)) selectedDevice = null;
+  if (!selectedDevice && list.length === 1) selectedDevice = list[0].id;
+  if (!list.length) {
+    el.innerHTML = `<div class="empty"><div class="radar"><span></span><span></span><span></span><i></i></div>
+      <div><div class="strong" style="color:var(--text)">Looking for devices…</div>
+      <div class="small">Open Nearbox on your phone. Both need to be on the same Wi-Fi, or use “Connect directly”.</div></div></div>`;
+  } else {
+    el.innerHTML = list.map((d) => `
+      <div class="device ${d.id === selectedDevice ? "selected" : ""}" data-id="${esc(d.id)}" title="${esc(d.ip)}">
+        ${d.trusted ? '<span class="badge">TRUSTED</span>' : ""}
+        <div class="avatar">${d.dev === "android" ? ICONS.android : ICONS.pc}</div>
+        <div class="name">${esc(d.name)}</div>
+        <div class="sub">${d.receiving ? '<span class="dot"></span> Ready' : '<span class="dot off"></span> Not receiving'}</div>
+      </div>`).join("");
+    el.querySelectorAll(".device").forEach((c) => c.addEventListener("click", () => {
+      selectedDevice = c.dataset.id;
+      renderDevices();
+      if (pendingPaths.length) sendNow(pendingPaths);
+    }));
+  }
+  const dev = list.find((d) => d.id === selectedDevice);
+  $("dropTitle").textContent = dev ? `Send to ${dev.name}` : "Drop files or folders to send";
+  $("dropSub").textContent = dev ? "Drop files or folders here, or choose them." : list.length ? "Pick a device above, then drop anything here." : "Nearby devices will appear above.";
+}
+
+function transferRow(t) {
+  const send = t.direction === "send";
+  const pct = t.bytes_total ? Math.min(100, (100 * t.bytes_done) / t.bytes_total) : t.status === "transferring" ? 0 : 0;
+  let title, sub;
+  if (t.status === "connecting") { title = `Connecting to ${t.peer_name}…`; sub = `${t.files_total} file${t.files_total === 1 ? "" : "s"} · ${fmtBytes(t.bytes_total)}`; }
+  else if (t.status === "waiting") { title = `Waiting for ${t.peer_name} to accept`; sub = `Code <span class="code">${esc(code(t.sas))}</span> should match the other screen`; }
+  else {
+    title = `${send ? "Sending to" : "Receiving from"} ${t.peer_name}`;
+    const left = t.bytes_total - t.bytes_done;
+    sub = [esc(t.current_file || ""), `${fmtBytes(t.bytes_done)} of ${fmtBytes(t.bytes_total)}`, fmtSpeed(t.speed_bps), fmtEta(left, t.speed_bps)].filter(Boolean).join(" · ");
+  }
+  return `<div class="transfer" id="t-${esc(t.id)}">
+    <div class="t-icon ${send ? "" : "recv"}">${send ? ICONS.up : ICONS.down}</div>
+    <div style="min-width:0">
+      <div class="t-title">${esc(title)}</div>
+      <div class="bar"><div style="width:${pct.toFixed(1)}%"></div></div>
+      <div class="t-sub">${t.status === "waiting" ? sub : sub}</div>
+    </div>
+    <div class="t-actions">
+      ${t.status === "transferring" ? `<button class="btn small" data-pause="${esc(t.id)}">Pause</button>` : ""}
+      <button class="btn small danger" data-cancel="${esc(t.id)}">Cancel</button>
+    </div></div>`;
+}
+
+function renderTransfers() {
+  const list = (S.transfers || []).slice().sort((a, b) => a.id.localeCompare(b.id));
+  $("transfers").innerHTML = list.map(transferRow).join("");
+  const hist = S.history || [];
+  if (!hist.length && !list.length) {
+    $("history").innerHTML = `<div class="hist-empty">Nothing yet. Files you send and receive will show up here.</div>`;
+    return;
+  }
+  $("history").innerHTML = hist.slice(0, 30).map((h) => {
+    const send = h.direction === "send";
+    const pill = {
+      completed: ["ok", send ? "Sent" : "Received"], partial: ["warn", "Some files failed"], declined: ["bad", h.detail === "no_space" ? "Not enough space" : "Declined"],
+      cancelled: ["", "Cancelled"], paused: ["warn", "Paused"], failed: ["bad", "Interrupted"],
+    }[h.outcome] || ["", h.outcome];
+    const what = h.names?.length ? h.names.slice(0, 2).join(", ") + (h.files > 2 ? ` +${h.files - 2}` : "") : `${h.files} file${h.files === 1 ? "" : "s"}`;
+    const actions = [];
+    if (!send && h.outcome === "completed" && h.folder) actions.push(`<button class="btn small" data-open="${esc(h.folder)}">Open folder</button>`);
+    if (h.resumable) actions.push(`<button class="btn small" data-resume="${esc(h.id)}">${h.outcome === "paused" ? "Resume" : "Retry"}</button>`);
+    return `<div class="hist" title="${esc(h.detail || "")}">
+      <div class="h-icon">${send ? ICONS.up : ICONS.down}</div>
+      <div style="min-width:0"><div class="t-title">${esc(what)}</div>
+        <div class="t-sub">${send ? "To" : "From"} ${esc(h.peer_name)} · ${fmtBytes(h.bytes)} · ${ago(h.time_ms)}</div></div>
+      <span class="pill ${pill[0]}">${esc(pill[1])}</span>
+      <div class="t-actions">${actions.join("")}</div></div>`;
+  }).join("");
+}
+
+function renderOffer() {
+  const offers = S.offers || [];
+  const ov = $("offerOverlay");
+  if (!offers.length) { ov.classList.add("hidden"); return; }
+  const o = offers[0];
+  if (ov.dataset.id === o.id && !ov.classList.contains("hidden")) return;
+  ov.dataset.id = o.id;
+  const folders = o.folders?.length ? `<div class="small muted" style="margin-top:6px">Folders: ${o.folders.map(esc).join(", ")}</div>` : "";
+  const verify = o.trusted ? `<div class="small muted" style="margin-top:12px">✓ ${esc(o.peer_name)} is a trusted device.</div>`
+    : o.qr_verified ? `<div class="small muted" style="margin-top:12px">✓ Connected by scanning this PC's code.</div>`
+    : `<div class="codebox"><div><div class="strong">Check this code</div><div class="small muted">It must match the one on ${esc(o.peer_name)}.</div></div><div class="code">${esc(code(o.sas))}</div></div>`;
+  $("offerModal").innerHTML = `
+    <div class="who"><div class="avatar">${o.peer_dev === "android" ? ICONS.android : ICONS.pc}</div>
+      <div><h3>${esc(o.peer_name)} wants to send you ${o.files} file${o.files === 1 ? "" : "s"}</h3>
+      <div class="muted">${fmtBytes(o.bytes)}${o.have_bytes ? ` · ${fmtBytes(o.have_bytes)} already here, will resume` : ""} · device ${esc(o.peer_short_id)}</div></div></div>
+    <div class="files-box">${o.sample.map((f) => `<div>${esc(f)}</div>`).join("")}${o.files > o.sample.length ? `<div class="muted">and ${o.files - o.sample.length} more…</div>` : ""}</div>
+    ${folders}${verify}
+    ${o.trusted ? "" : `<label class="check"><input type="checkbox" id="rememberChk" /> Remember this device</label>`}
+    <div class="row"><button class="btn" id="declineBtn">Decline</button><button class="btn primary" id="acceptBtn">Accept</button></div>`;
+  ov.classList.remove("hidden");
+  $("declineBtn").onclick = () => { ov.classList.add("hidden"); invoke("respond", { id: o.id, accept: false, remember: false }); };
+  $("acceptBtn").onclick = () => {
+    const remember = !!$("rememberChk")?.checked;
+    ov.classList.add("hidden");
+    invoke("respond", { id: o.id, accept: true, remember });
+  };
+}
+
+function render() {
+  applyTheme();
+  renderTop();
+  renderDevices();
+  renderTransfers();
+  renderOffer();
+  if (!$("settingsOverlay").classList.contains("hidden")) renderSettings();
+}
+
+// ---------- actions ----------
+
+async function sendNow(paths) {
+  if (!paths?.length) return;
+  const list = S?.devices || [];
+  const dev = list.find((d) => d.id === selectedDevice);
+  if (!dev) {
+    pendingPaths = paths;
+    toast(list.length ? "Now pick the device to send to." : "No devices nearby yet. Open Nearbox on your phone.");
+    document.querySelectorAll(".device").forEach((c) => { c.animate([{ transform: "scale(1)" }, { transform: "scale(1.05)" }, { transform: "scale(1)" }], { duration: 500 }); });
+    return;
+  }
+  pendingPaths = [];
+  try {
+    await invoke("send_paths", { peerId: dev.id, address: null, paths });
+  } catch (e) { toast(String(e)); }
+}
+
+async function refresh() {
+  try { S = await invoke("get_state"); render(); } catch (e) { console.error(e); }
+}
+
+document.addEventListener("click", async (e) => {
+  const b = e.target.closest("button");
+  if (!b) return;
+  try {
+    if (b.dataset.cancel) await invoke("cancel", { id: b.dataset.cancel, pause: false });
+    else if (b.dataset.pause) await invoke("cancel", { id: b.dataset.pause, pause: true });
+    else if (b.dataset.resume) await invoke("resume", { id: b.dataset.resume });
+    else if (b.dataset.open) await invoke("open_path", { path: b.dataset.open, select: false });
+    else if (b.dataset.forget) { await invoke("forget", { id: b.dataset.forget }); }
+  } catch (err) { toast(String(err)); }
+});
+
+$("pickFilesBtn").onclick = async () => { const p = await invoke("pick_files"); if (p.length) sendNow(p); };
+$("pickFolderBtn").onclick = async () => { const p = await invoke("pick_folder", { title: "Choose a folder to send" }); if (p) sendNow([p]); };
+$("saveDirBtn").onclick = async () => {
+  const p = await invoke("pick_folder", { title: "Save received files to" });
+  if (p) try { await invoke("update_settings", { patch: { receive_dir: p } }); } catch (e) { toast(String(e)); }
+};
+$("clearHistoryBtn").onclick = () => invoke("clear_history");
+$("statusPill").onclick = () => openSettings();
+$("settingsBtn").onclick = () => openSettings();
+$("addDeviceBtn").onclick = () => openAddDevice();
+$("directBtn").onclick = () => openDirect();
+document.querySelectorAll(".overlay").forEach((o) => o.addEventListener("mousedown", (e) => {
+  if (e.target === o && o.id !== "offerOverlay") o.classList.add("hidden");
+}));
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape") ["settingsOverlay", "genericOverlay"].forEach((id) => $(id).classList.add("hidden"));
+});
+
+// ---------- settings ----------
+
+function openSettings() { $("settingsOverlay").classList.remove("hidden"); renderSettings(); }
+
+function renderSettings() {
+  const s = S.settings;
+  const seg = (name, val, opts) => `<div class="seg" data-seg="${name}">${opts.map(([v, l]) => `<button class="${v === val ? "on" : ""}" data-v="${v}">${l}</button>`).join("")}</div>`;
+  const drawer = $("settingsDrawer");
+  if (drawer.contains(document.activeElement) && document.activeElement.tagName === "INPUT") return; // don't clobber typing
+  drawer.innerHTML = `
+    <h3>Settings</h3>
+    <div class="field"><label>Device name</label><input class="input" id="nameInput" maxlength="40" value="${esc(s.name)}" /></div>
+    <div class="field"><label>Who can send you files</label>${seg("receive_mode", s.receive_mode, [["everyone", "Everyone nearby"], ["trusted", "Trusted only"], ["off", "No one"]])}</div>
+    <div class="field"><label>Save received files to</label><button class="chip" id="saveDir2">${esc(s.receive_dir)}</button></div>
+    <div class="field"><label>Theme</label>${seg("theme", s.theme, [["system", "System"], ["light", "Light"], ["dark", "Dark"]])}</div>
+    <div class="field"><label>Trusted devices</label>${s.trusted.length ? s.trusted.map((t) => `<div class="trusted-row"><span>${esc(t.name)}</span><button class="btn small" data-forget="${esc(t.id)}">Forget</button></div>`).join("") : '<div class="muted small">None yet. Tick “Remember this device” when you accept a transfer.</div>'}</div>
+    <div class="field"><label>This PC</label><div class="mono">ID ${esc(S.me.short_id)} · port ${esc(S.me.port || "off")}<br/>${(S.me.addresses || []).map(esc).join("<br/>")}</div></div>
+    <div class="muted small">Nearbox works without internet. Files go straight between your devices over an encrypted connection.</div>`;
+  const nameInput = $("nameInput");
+  nameInput.addEventListener("change", () => invoke("update_settings", { patch: { name: nameInput.value } }).catch((e) => toast(String(e))));
+  drawer.querySelectorAll("[data-seg] button").forEach((b) => b.addEventListener("click", () => {
+    const key = b.parentElement.dataset.seg;
+    invoke("update_settings", { patch: { [key]: b.dataset.v } }).catch((e) => toast(String(e)));
+  }));
+  $("saveDir2").onclick = () => $("saveDirBtn").click();
+}
+
+// ---------- add device / connect directly ----------
+
+function openAddDevice() {
+  $("genericModal").innerHTML = `
+    <h3>Add a device</h3>
+    <div class="muted">Type the address shown on your phone in Nearbox (for example 192.168.1.42), or paste a Nearbox link.</div>
+    <div class="field" style="margin-top:14px"><input class="input" id="addrInput" placeholder="192.168.1.42" /></div>
+    <div class="muted small">This PC: ${(S.me.addresses || []).map(esc).join(", ") || "no network"}</div>
+    <div class="row"><button class="btn" id="cancelAdd">Cancel</button><button class="btn primary" id="doAdd">Add</button></div>`;
+  $("genericOverlay").classList.remove("hidden");
+  $("addrInput").focus();
+  $("cancelAdd").onclick = () => $("genericOverlay").classList.add("hidden");
+  $("doAdd").onclick = async () => {
+    try { await invoke("add_manual", { input: $("addrInput").value }); $("genericOverlay").classList.add("hidden"); toast("Looking for that device…"); }
+    catch (e) { toast(String(e)); }
+  };
+}
+
+async function openDirect() {
+  const m = $("genericModal");
+  m.innerHTML = `
+    <h3>Connect directly</h3>
+    <div class="muted">For places with no shared Wi-Fi. No internet is needed.</div>
+    <div class="field" style="margin-top:14px">
+      <div class="strong">Option 1: this PC makes a network</div>
+      <div class="muted small">Your PC starts a small private Wi-Fi network and shows a code. Scan it with Nearbox on your phone.</div>
+      <div id="hsArea" style="margin-top:10px"><button class="btn primary" id="hsStart" ${S.hotspot_supported ? "" : "disabled"}>Start PC network</button></div>
+    </div>
+    <div class="field">
+      <div class="strong">Option 2: use your phone's hotspot</div>
+      <div class="muted small">In Nearbox on your phone, tap “Connect directly” and then “Phone hotspot”. Join the network it shows from this PC's Wi-Fi menu. Nearbox finds your phone by itself.</div>
+    </div>
+    <div class="row"><button class="btn" id="closeDirect">Close</button></div>`;
+  $("genericOverlay").classList.remove("hidden");
+  $("closeDirect").onclick = () => $("genericOverlay").classList.add("hidden");
+  const show = (h) => {
+    $("hsArea").innerHTML = `<div class="receive-body"><div class="qr">${h.svg}</div><div class="receive-text">
+      <div class="strong">Scan with Nearbox on your phone</div>
+      <div class="small">Network <span class="mono">${esc(h.ssid)}</span><br/>Password <span class="mono">${esc(h.password)}</span></div>
+      <button class="btn small" id="hsStop">Stop network</button></div></div>`;
+    $("hsStop").onclick = async () => { await invoke("hotspot_stop"); openDirect(); };
+  };
+  if (S.hotspot) { try { show(await invoke("hotspot_start")); } catch (e) { toast(String(e)); } }
+  const btn = $("hsStart");
+  if (btn) btn.onclick = async () => {
+    btn.textContent = "Starting…";
+    btn.disabled = true;
+    try { show(await invoke("hotspot_start")); } catch (e) { toast(String(e), 7000); btn.textContent = "Start PC network"; btn.disabled = false; }
+  };
+}
+
+// ---------- drag and drop (Tauri gives real file paths) ----------
+
+function deviceAt(pos) {
+  if (!pos) return null;
+  const r = window.devicePixelRatio || 1;
+  const el = document.elementFromPoint(pos.x / r, pos.y / r);
+  return el?.closest?.(".device")?.dataset.id || null;
+}
+listen("tauri://drag-enter", () => { $("drop").classList.add("over"); $("dropVeil").classList.remove("hidden"); });
+listen("tauri://drag-over", (e) => {
+  const id = deviceAt(e.payload?.position);
+  if (id !== hoverDevice) {
+    document.querySelectorAll(".device").forEach((c) => c.classList.toggle("dragover", c.dataset.id === id));
+    hoverDevice = id;
+  }
+});
+listen("tauri://drag-leave", () => {
+  $("drop").classList.remove("over");
+  $("dropVeil").classList.add("hidden");
+  document.querySelectorAll(".device.dragover").forEach((c) => c.classList.remove("dragover"));
+  hoverDevice = null;
+});
+listen("tauri://drag-drop", (e) => {
+  $("drop").classList.remove("over");
+  $("dropVeil").classList.add("hidden");
+  const id = deviceAt(e.payload?.position);
+  if (id) selectedDevice = id;
+  document.querySelectorAll(".device.dragover").forEach((c) => c.classList.remove("dragover"));
+  hoverDevice = null;
+  sendNow(e.payload?.paths || []);
+});
+
+// ---------- events from Rust ----------
+
+listen("nb-state", (e) => { const st = e.payload.state; S = Object.assign(S || {}, st); render(); });
+listen("nb-progress", (e) => {
+  const t = e.payload;
+  if (!S) return;
+  const i = (S.transfers || []).findIndex((x) => x.id === t.id);
+  if (i >= 0) S.transfers[i] = Object.assign(S.transfers[i], t);
+  const row = document.getElementById("t-" + t.id);
+  if (row) row.outerHTML = transferRow(S.transfers[i] || t);
+  else renderTransfers();
+});
+listen("nb-finished", (e) => {
+  const r = e.payload;
+  const who = r.peer?.name || "the other device";
+  const n = r.files?.length || 0;
+  const k = r.outcome?.kind;
+  if (k === "completed") toast(r.direction === "send" ? `Sent ${n} file${n === 1 ? "" : "s"} to ${who}` : `Received ${n} file${n === 1 ? "" : "s"} from ${who}`);
+  else if (k === "declined" && r.direction === "send") toast(r.outcome.detail === "no_space" ? `${who} doesn't have enough space` : `${who} declined`);
+  else if (k === "failed") toast(`Transfer with ${who} was interrupted. You can resume it from the list.`, 6000);
+  else if (k === "partial") toast(`Some files didn't arrive intact. Try sending them again.`, 6000);
+});
+
+refresh();
+setInterval(() => { if (S) renderTransfers(); }, 30000); // keep "x min ago" fresh
