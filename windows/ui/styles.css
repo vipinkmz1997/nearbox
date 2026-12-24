@@ -134,6 +134,9 @@ h2 { font-size: 13px; font-weight: 600; text-transform: uppercase; letter-spacin
 .qr svg { width: 100%; height: 100%; stroke: none; }
 .receive-text { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
 .save-to { display: flex; align-items: center; gap: 8px; margin-top: 4px; min-width: 0; }
+.save-to > span { white-space: nowrap; }
+.drawer-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 18px; }
+.drawer-head h3 { margin: 0; }
 
 /* Transfers */
 .transfer { display: grid; grid-template-columns: 44px 1fr auto; gap: 14px; align-items: center; padding: 12px 4px; border-bottom: 1px solid var(--line); animation: pop .3s ease; }

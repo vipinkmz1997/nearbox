@@ -254,9 +254,9 @@ function renderSettings() {
   const drawer = $("settingsDrawer");
   if (drawer.contains(document.activeElement) && document.activeElement.tagName === "INPUT") return; // don't clobber typing
   drawer.innerHTML = `
-    <h3>Settings</h3>
+    <div class="drawer-head"><h3>Settings</h3><button class="icon-btn" id="closeSettings" aria-label="Close"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button></div>
     <div class="field"><label>Device name</label><input class="input" id="nameInput" maxlength="40" value="${esc(s.name)}" /></div>
-    <div class="field"><label>Who can send you files</label>${seg("receive_mode", s.receive_mode, [["everyone", "Everyone nearby"], ["trusted", "Trusted only"], ["off", "No one"]])}</div>
+    <div class="field"><label>Who can send you files</label>${seg("receive_mode", s.receive_mode, [["everyone", "Everyone"], ["trusted", "Trusted only"], ["off", "No one"]])}</div>
     <div class="field"><label>Save received files to</label><button class="chip" id="saveDir2">${esc(s.receive_dir)}</button></div>
     <div class="field"><label>Theme</label>${seg("theme", s.theme, [["system", "System"], ["light", "Light"], ["dark", "Dark"]])}</div>
     <div class="field"><label>Trusted devices</label>${s.trusted.length ? s.trusted.map((t) => `<div class="trusted-row"><span>${esc(t.name)}</span><button class="btn small" data-forget="${esc(t.id)}">Forget</button></div>`).join("") : '<div class="muted small">None yet. Tick “Remember this device” when you accept a transfer.</div>'}</div>
@@ -269,6 +269,7 @@ function renderSettings() {
     invoke("update_settings", { patch: { [key]: b.dataset.v } }).catch((e) => toast(String(e)));
   }));
   $("saveDir2").onclick = () => $("saveDirBtn").click();
+  $("closeSettings").onclick = () => $("settingsOverlay").classList.add("hidden");
 }
 
 // ---------- add device / connect directly ----------
