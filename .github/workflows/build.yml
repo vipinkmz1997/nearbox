@@ -86,3 +86,68 @@ jobs:
         if: failure()
         shell: bash
         run: python tools/ci/annotate.py /tmp/log.txt
+
+  android:
+    name: Android app (APK)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Signing key
+        env:
+          KEYSTORE_B64: ${{ secrets.NEARBOX_KEYSTORE_B64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.NEARBOX_KEYSTORE_PASSWORD }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/nearbox.jks"
+            echo "NEARBOX_KEYSTORE_PASSWORD=$KEYSTORE_PASSWORD" >> "$GITHUB_ENV"
+            echo "::notice::Signing with the repository's Nearbox key"
+          else
+            keytool -genkeypair -v -keystore "$RUNNER_TEMP/nearbox.jks" -alias nearbox -keyalg EC -groupname secp256r1 \
+              -sigalg SHA256withECDSA -validity 10000 -storepass nearbox-build -keypass nearbox-build \
+              -dname "CN=Nearbox" > /dev/null 2>&1
+            echo "NEARBOX_KEYSTORE_PASSWORD=nearbox-build" >> "$GITHUB_ENV"
+            echo "::warning::No NEARBOX_KEYSTORE_B64 secret: this APK has a one-off signing key (see docs/android-signing.md)"
+          fi
+          echo "NEARBOX_KEYSTORE=$RUNNER_TEMP/nearbox.jks" >> "$GITHUB_ENV"
+          echo "NEARBOX_VERSION_CODE=$GITHUB_RUN_NUMBER" >> "$GITHUB_ENV"
+      - name: Build APK
+        working-directory: android
+        run: |
+          set -o pipefail
+          ./gradlew --no-daemon :app:assembleRelease 2>&1 | tee /tmp/log.txt
+          ls -la app/build/outputs/apk/release/
+      - name: Collect
+        run: |
+          mkdir -p out
+          cp android/app/build/outputs/apk/release/*.apk out/Nearbox.apk
+          ls -la out
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nearbox-android
+          path: out/*
+      - name: Report failure
+        if: failure()
+        run: python3 tools/ci/annotate.py /tmp/log.txt
+
+  release:
+    name: Publish release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [engine-tests, windows, android]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+      - name: Create GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ls -R dist
+          gh release create "$GITHUB_REF_NAME" --title "Nearbox $GITHUB_REF_NAME" --notes-file docs/release-notes.md \
+            dist/nearbox-android/Nearbox.apk dist/nearbox-windows/*.exe

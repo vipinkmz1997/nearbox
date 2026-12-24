@@ -70,7 +70,12 @@ async fn discover_approve_send_and_history() {
     assert!(wait_for(|| b.snapshot()["history"].as_array().unwrap().len() == 1, 5).await);
     // "Remember this device" made Alpha trusted on Beta.
     assert_eq!(b.settings().trusted.len(), 1);
-    assert!(b.snapshot()["devices"].as_array().unwrap().iter().any(|d| d["trusted"] == true));
+    // Once Beta sees Alpha on the network, Alpha is listed as trusted.
+    assert!(
+        wait_for(|| b.snapshot()["devices"].as_array().unwrap().iter().any(|d| d["trusted"] == true), 10).await,
+        "{}",
+        b.snapshot()["devices"]
+    );
 
     // Trusted-only mode refuses strangers but still lets Alpha in (after approval).
     b.update_settings(json!({"receive_mode": "trusted", "name": "Beta Renamed"})).await.unwrap();
