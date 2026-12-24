@@ -1,0 +1,227 @@
+// Nearbox for Windows: a thin Tauri shell around `nearbox-app`.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod hotspot;
+
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+
+use nearbox_app::{App, Options, Ui};
+use serde_json::{json, Value};
+use tauri::menu::{Menu, MenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::{AppHandle, Emitter, Manager, State, UserAttentionType, WindowEvent};
+use tauri_plugin_dialog::DialogExt;
+
+struct TauriUi(AppHandle);
+
+impl Ui for TauriUi {
+    fn emit(&self, event: &str, payload: Value) {
+        let _ = self.0.emit(event, payload);
+    }
+    fn attention(&self) {
+        show_main(&self.0, true);
+    }
+}
+
+fn show_main(app: &AppHandle, attention: bool) {
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.unminimize();
+        let _ = w.show();
+        let _ = w.set_focus();
+        if attention {
+            let _ = w.request_user_attention(Some(UserAttentionType::Critical));
+        }
+    }
+}
+
+struct AppState {
+    app: Arc<App>,
+    hotspot: Mutex<Option<hotspot::Hotspot>>,
+}
+
+type Res<T> = Result<T, String>;
+
+#[tauri::command]
+async fn get_state(st: State<'_, AppState>) -> Res<Value> {
+    let a = &st.app;
+    let link = a.pair_link(None);
+    let mut v = a.snapshot();
+    v["pair"] = json!({ "link": link, "svg": a.qr_svg(&link) });
+    v["hotspot"] = st.hotspot.lock().unwrap().as_ref().map(|h| h.info()).unwrap_or(Value::Null);
+    v["hotspot_supported"] = json!(hotspot::SUPPORTED);
+    Ok(v)
+}
+
+#[tauri::command]
+async fn pick_files(app: AppHandle) -> Res<Vec<String>> {
+    let picked = app.dialog().file().set_title("Choose files to send").blocking_pick_files();
+    Ok(picked.unwrap_or_default().into_iter().filter_map(|p| p.into_path().ok()).map(|p| p.to_string_lossy().into_owned()).collect())
+}
+
+#[tauri::command]
+async fn pick_folder(app: AppHandle, title: Option<String>) -> Res<Option<String>> {
+    let picked = app.dialog().file().set_title(title.unwrap_or_else(|| "Choose a folder".into())).blocking_pick_folder();
+    Ok(picked.and_then(|p| p.into_path().ok()).map(|p| p.to_string_lossy().into_owned()))
+}
+
+#[tauri::command]
+async fn send_paths(st: State<'_, AppState>, peer_id: Option<String>, address: Option<String>, paths: Vec<String>) -> Res<String> {
+    st.app.send(peer_id, address, paths.into_iter().map(PathBuf::from).collect(), None)
+}
+
+#[tauri::command]
+async fn respond(st: State<'_, AppState>, id: String, accept: bool, remember: bool) -> Res<()> {
+    st.app.respond(&id, accept, remember);
+    Ok(())
+}
+
+#[tauri::command]
+async fn cancel(st: State<'_, AppState>, id: String, pause: bool) -> Res<bool> {
+    Ok(st.app.cancel(&id, pause))
+}
+
+#[tauri::command]
+async fn resume(st: State<'_, AppState>, id: String) -> Res<String> {
+    st.app.resume(&id)
+}
+
+#[tauri::command]
+async fn add_manual(st: State<'_, AppState>, input: String) -> Res<()> {
+    st.app.add_manual(&input)
+}
+
+#[tauri::command]
+async fn update_settings(st: State<'_, AppState>, patch: Value) -> Res<()> {
+    st.app.update_settings(patch).await
+}
+
+#[tauri::command]
+async fn forget(st: State<'_, AppState>, id: String) -> Res<()> {
+    st.app.forget(&id);
+    Ok(())
+}
+
+#[tauri::command]
+async fn clear_history(st: State<'_, AppState>) -> Res<()> {
+    st.app.clear_history();
+    Ok(())
+}
+
+/// Opens a folder, or shows a file selected in Explorer.
+#[tauri::command]
+async fn open_path(path: String, select: bool) -> Res<()> {
+    let p = PathBuf::from(&path);
+    #[cfg(windows)]
+    {
+        let mut c = std::process::Command::new("explorer");
+        if select {
+            c.arg(format!("/select,{}", p.display()));
+        } else {
+            c.arg(&p);
+        }
+        c.spawn().map_err(|e| e.to_string())?;
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = select;
+        std::process::Command::new("xdg-open").arg(&p).spawn().map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+async fn hotspot_start(st: State<'_, AppState>) -> Res<Value> {
+    let mut guard = st.hotspot.lock().unwrap();
+    if guard.is_none() {
+        *guard = Some(hotspot::Hotspot::start()?);
+    }
+    let h = guard.as_ref().unwrap();
+    let link = format!("{}&s={}&k={}", st.app.pair_link(Some(hotspot::HOST_IP)), h.ssid, h.password);
+    let mut info = h.info();
+    info["link"] = json!(link);
+    info["svg"] = json!(st.app.qr_svg(&link));
+    Ok(info)
+}
+
+#[tauri::command]
+async fn hotspot_stop(st: State<'_, AppState>) -> Res<()> {
+    st.hotspot.lock().unwrap().take();
+    Ok(())
+}
+
+fn device_name() -> String {
+    std::env::var("COMPUTERNAME")
+        .ok()
+        .filter(|n| !n.is_empty())
+        .map(|n| {
+            // DESKTOP-AB12CD -> keep as is, but make all-caps names friendlier.
+            let lower = n.to_lowercase();
+            let mut c = lower.chars();
+            match c.next() {
+                Some(f) => f.to_uppercase().collect::<String>() + c.as_str(),
+                None => n,
+            }
+        })
+        .unwrap_or_else(|| "My PC".into())
+}
+
+fn main() {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| show_main(app, false)))
+        .plugin(tauri_plugin_dialog::init())
+        .setup(|app| {
+            let handle = app.handle().clone();
+            let data_dir = app.path().app_data_dir()?;
+            let downloads = app.path().download_dir().unwrap_or_else(|_| data_dir.clone());
+            let opts = Options::new(data_dir, downloads.join("Nearbox"), device_name());
+            let ui = Arc::new(TauriUi(handle.clone()));
+            let core = tauri::async_runtime::block_on(App::start(opts, ui)).map_err(|e| -> Box<dyn std::error::Error> { e.into() })?;
+            app.manage(AppState { app: core, hotspot: Mutex::new(None) });
+
+            let open = MenuItem::with_id(app, "open", "Open Nearbox", true, None::<&str>)?;
+            let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
+            let menu = Menu::with_items(app, &[&open, &quit])?;
+            let mut tray = TrayIconBuilder::with_id("main").tooltip("Nearbox").menu(&menu).show_menu_on_left_click(false);
+            if let Some(icon) = app.default_window_icon() {
+                tray = tray.icon(icon.clone());
+            }
+            tray.on_menu_event(|app, e| match e.id.as_ref() {
+                "open" => show_main(app, false),
+                "quit" => app.exit(0),
+                _ => {}
+            })
+            .on_tray_icon_event(|tray, e| {
+                if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = e {
+                    show_main(tray.app_handle(), false);
+                }
+            })
+            .build(app)?;
+            Ok(())
+        })
+        .on_window_event(|window, event| {
+            // Closing the window keeps Nearbox in the tray so it can still receive.
+            if let WindowEvent::CloseRequested { api, .. } = event {
+                let _ = window.hide();
+                api.prevent_close();
+            }
+        })
+        .invoke_handler(tauri::generate_handler![
+            get_state,
+            pick_files,
+            pick_folder,
+            send_paths,
+            respond,
+            cancel,
+            resume,
+            add_manual,
+            update_settings,
+            forget,
+            clear_history,
+            open_path,
+            hotspot_start,
+            hotspot_stop
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running Nearbox");
+}

@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Nearbox</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="app" id="app">
+    <header class="top">
+      <div class="brand">
+        <img src="logo.png" alt="" class="logo" />
+        <div>
+          <div class="brand-name">Nearbox</div>
+          <div class="me" id="me">Starting…</div>
+        </div>
+      </div>
+      <div class="top-right">
+        <button class="status-pill" id="statusPill" title="Who can send you files"></button>
+        <button class="icon-btn" id="settingsBtn" title="Settings" aria-label="Settings">
+          <svg viewBox="0 0 24 24"><path d="M12 15.5a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7Z"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.9-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.6 1.7 1.7 0 0 0-1.9.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.9 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.6-1.1 1.7 1.7 0 0 0-.3-1.9l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.9.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.9-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.9V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1Z"/></svg>
+        </button>
+      </div>
+    </header>
+
+    <main class="main">
+      <section class="panel devices-panel">
+        <div class="panel-head">
+          <h2>Nearby devices</h2>
+          <button class="link-btn" id="addDeviceBtn">+ Add by address or code</button>
+        </div>
+        <div class="devices" id="devices"></div>
+      </section>
+
+      <section class="grid2">
+        <div class="panel drop" id="drop">
+          <div class="drop-inner">
+            <div class="drop-icon">
+              <svg viewBox="0 0 24 24"><path d="M12 16V4"/><path d="m7 9 5-5 5 5"/><path d="M20 16.5V18a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-1.5"/></svg>
+            </div>
+            <div class="drop-title" id="dropTitle">Drop files or folders to send</div>
+            <div class="drop-sub" id="dropSub">Pick a device above, then drop anything here.</div>
+            <div class="drop-actions">
+              <button class="btn primary" id="pickFilesBtn">Choose files</button>
+              <button class="btn" id="pickFolderBtn">Choose folder</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="panel receive">
+          <div class="panel-head">
+            <h2>Receive</h2>
+            <span class="muted small" id="recvMode"></span>
+          </div>
+          <div class="receive-body">
+            <div class="qr" id="qr" title="Scan with Nearbox on your phone"></div>
+            <div class="receive-text">
+              <div class="strong">Scan with Nearbox on your phone</div>
+              <div class="muted small">Or just open Nearbox on a phone on the same Wi-Fi. Every transfer asks for your OK first.</div>
+              <div class="save-to">
+                <span class="muted small">Saving to</span>
+                <button class="chip" id="saveDirBtn" title="Change folder"></button>
+              </div>
+              <button class="link-btn" id="directBtn">No shared Wi-Fi? Connect directly</button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="panel">
+        <div class="panel-head">
+          <h2>Transfers</h2>
+          <button class="link-btn" id="clearHistoryBtn">Clear history</button>
+        </div>
+        <div id="transfers"></div>
+        <div id="history"></div>
+      </section>
+    </main>
+  </div>
+
+  <!-- Incoming offer -->
+  <div class="overlay hidden" id="offerOverlay">
+    <div class="modal offer" id="offerModal"></div>
+  </div>
+
+  <!-- Settings -->
+  <div class="overlay hidden" id="settingsOverlay">
+    <aside class="drawer" id="settingsDrawer"></aside>
+  </div>
+
+  <!-- Add device / direct connect -->
+  <div class="overlay hidden" id="genericOverlay">
+    <div class="modal" id="genericModal"></div>
+  </div>
+
+  <div class="dropveil hidden" id="dropVeil"><div>Drop to send</div></div>
+  <div class="toasts" id="toasts"></div>
+  <script src="app.js"></script>
+</body>
+</html>
