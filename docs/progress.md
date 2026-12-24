@@ -3,7 +3,7 @@
 Newest first. Architecture and the original plan: the Claude Doc "Offline file sharing app:
 architecture and roadmap" (kept in sync with this file). Byte-level protocol: `protocol.md`.
 
-## Status on 2026-12-25 (v0.1.0)
+## Status on 2026-12-25 (0.1.0)
 
 | Area | State | How it was checked |
 |---|---|---|
@@ -12,7 +12,7 @@ architecture and roadmap" (kept in sync with this file). Byte-level protocol: `p
 | Both engines talking to each other | Done | Interop script: real TLS transfers in both directions |
 | Windows app (Tauri) | Built, not yet run by a person | Type-checked for Windows, installer builds in CI, UI rendered and screenshotted |
 | Android app (Compose) | Built and run on an emulator | End-to-end test on an Android 14 emulator against the PC engine |
-| Installers | Done | `Nearbox_0.1.0_x64-setup.exe` and `Nearbox.apk` from every CI run |
+| Installers | Done | `Nearbox_0.1.0_x64-setup.exe` and `Nearbox.apk` as artifacts of every CI run on `main` |
 | Real Wi-Fi, real phone, real PC | **Not tested yet** | Needs Vipin's devices: `testing-guide.md` |
 | Connect directly (PC network, phone hotspot) | Written, **untested** | Depends on the PC's Wi-Fi driver; needs real hardware |
 
@@ -78,7 +78,7 @@ All in GitHub Actions or the build container; none of these involve real Wi-Fi.
 
 | Date (UTC) | Stage | What happened |
 |---|---|---|
-| 2026-12-24 | 5 | CI publishes Windows UI screenshots and runs the Android emulator end-to-end test; testing guide and docs written; v0.1.0 tagged. |
+| 2026-12-24 | 5 | CI publishes Windows UI screenshots and runs the Android emulator end-to-end test; testing guide and docs written. Installers are CI artifacts (pushing a version tag from here was refused, so no release yet; a `v*` tag creates a draft release). |
 | 2026-12-24 | 3 | Android app: Compose UI, MediaStore receiving with resume, share-to-Nearbox, foreground service, notifications with Accept/Decline, QR scanning, PC-network join, phone hotspot. APK builds in CI. |
 | 2026-12-24 | 3 | Windows app: Tauri shell, tray, drag and drop, approval dialog, trusted devices, history, settings, light/dark, PC hotspot, NSIS installer with firewall rule. App logic in its own tested crate. Installer builds in CI; engine tests pass on Windows. |
 | 2026-12-24 | 2 | Kotlin engine (pure JVM) with tests; Rust ↔ Kotlin interop script passes both ways including pause/resume and decline. |
