@@ -1,0 +1,238 @@
+//! Nearbox transfer engine (protocol v1, see `docs/protocol.md`).
+//!
+//! The engine is UI-agnostic: the Windows app (Tauri) and the `nearbox-cli`
+//! test tool both drive it through [`Event`]s and the functions in
+//! [`receiver`], [`sender`] and [`discovery`].
+
+pub mod crypto;
+pub mod discovery;
+pub mod error;
+pub mod frame;
+pub mod identity;
+pub mod items;
+pub mod messages;
+pub mod paths;
+pub mod progress;
+pub mod receiver;
+pub mod sender;
+pub mod space;
+pub mod store;
+pub mod tls;
+
+use std::collections::HashMap;
+use std::net::SocketAddr;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, RwLock};
+
+use serde::Serialize;
+use tokio::sync::oneshot;
+use tokio_util::sync::CancellationToken;
+
+pub use error::{Error, Result};
+
+pub const PROTOCOL_VERSION: u32 = 1;
+pub const DEFAULT_TCP_PORT: u16 = 53870;
+pub const DEFAULT_UDP_PORT: u16 = 53871;
+pub const MULTICAST_GROUP: std::net::Ipv4Addr = std::net::Ipv4Addr::new(239, 255, 53, 87);
+/// Data chunk size and the size of the per-transfer IO buffer.
+pub const CHUNK: usize = 1 << 20;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DevType {
+    Pc,
+    Android,
+}
+
+impl DevType {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            DevType::Pc => "pc",
+            DevType::Android => "android",
+        }
+    }
+    pub fn parse(s: &str) -> DevType {
+        if s == "android" {
+            DevType::Android
+        } else {
+            DevType::Pc
+        }
+    }
+}
+
+/// Settings of this device that may change while the app runs.
+#[derive(Debug, Clone)]
+pub struct LocalInfo {
+    pub name: String,
+    pub dev: DevType,
+    pub receive_dir: PathBuf,
+    /// Token shown in this device's QR code (16 bytes hex).
+    pub qr_token: String,
+}
+
+pub type Shared<T> = Arc<RwLock<T>>;
+
+#[derive(Debug, Clone, Serialize)]
+pub struct PeerInfo {
+    pub id: String,
+    pub name: String,
+    pub dev: DevType,
+    pub addr: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct OfferFile {
+    pub path: String,
+    pub size: u64,
+}
+
+/// What the user decided about an incoming offer.
+#[derive(Debug, Clone)]
+pub enum Decision {
+    Accept,
+    Decline,
+}
+
+/// An incoming offer waiting for the user's decision.
+pub struct IncomingOffer {
+    pub transfer_id: String,
+    pub peer: PeerInfo,
+    pub sas: String,
+    pub qr_verified: bool,
+    pub files: Vec<OfferFile>,
+    pub empty_dirs: usize,
+    pub total_bytes: u64,
+    pub already_have_bytes: u64,
+    pub responder: oneshot::Sender<Decision>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Direction {
+    Send,
+    Receive,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Progress {
+    pub transfer_id: String,
+    pub direction: Direction,
+    pub bytes_done: u64,
+    pub bytes_total: u64,
+    pub files_done: usize,
+    pub files_total: usize,
+    pub current_file: String,
+    pub speed_bps: f64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(tag = "kind", content = "detail", rename_all = "lowercase")]
+pub enum Outcome {
+    Completed,
+    /// Some files arrived, others failed (see `files`).
+    Partial,
+    Declined(String),
+    Cancelled,
+    Paused,
+    Failed(String),
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct FileResult {
+    pub path: String,
+    /// Final name on the receiver, relative to its receive folder.
+    pub saved_as: Option<String>,
+    pub size: u64,
+    pub ok: bool,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct TransferReport {
+    pub transfer_id: String,
+    pub direction: Direction,
+    pub peer: Option<PeerInfo>,
+    pub outcome: Outcome,
+    pub files: Vec<FileResult>,
+    pub bytes_total: u64,
+    pub bytes_transferred: u64,
+    pub elapsed_ms: u64,
+}
+
+/// Events the engine reports to the app.
+pub enum Event {
+    /// Current list of nearby devices (complete list, replaces the previous one).
+    Peers(Vec<discovery::Peer>),
+    /// The receiver got an offer; answer through `responder`.
+    Offer(IncomingOffer),
+    /// The sender gave up on an offer before the user answered.
+    OfferWithdrawn { transfer_id: String },
+    /// Sender side: connected and paired; shows `sas` while waiting.
+    Connected { transfer_id: String, peer: PeerInfo, sas: String },
+    /// Sender side: the receiver accepted.
+    Accepted { transfer_id: String },
+    /// Receiver side: data is flowing for an accepted offer.
+    Started { transfer_id: String, peer: PeerInfo, direction: Direction, bytes_total: u64, files_total: usize },
+    Progress(Progress),
+    Finished(TransferReport),
+}
+
+pub type EventTx = tokio::sync::mpsc::UnboundedSender<Event>;
+
+/// Per-transfer controls so the UI can cancel or pause a running transfer.
+#[derive(Clone)]
+pub struct Control {
+    pub token: CancellationToken,
+    pub pause: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl Control {
+    pub fn new() -> Self {
+        Control { token: CancellationToken::new(), pause: Arc::new(std::sync::atomic::AtomicBool::new(false)) }
+    }
+    pub fn cancel(&self, pause: bool) {
+        self.pause.store(pause, std::sync::atomic::Ordering::SeqCst);
+        self.token.cancel();
+    }
+    pub fn is_pause(&self) -> bool {
+        self.pause.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+impl Default for Control {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Registry of running transfers, keyed by transfer id.
+#[derive(Clone, Default)]
+pub struct Controls(Arc<Mutex<HashMap<String, Control>>>);
+
+impl Controls {
+    pub fn register(&self, id: &str) -> Control {
+        let c = Control::new();
+        self.0.lock().unwrap().insert(id.to_string(), c.clone());
+        c
+    }
+    pub fn remove(&self, id: &str) {
+        self.0.lock().unwrap().remove(id);
+    }
+    /// Cancel (or pause) a running transfer. Returns false if it isn't running.
+    pub fn cancel(&self, id: &str, pause: bool) -> bool {
+        match self.0.lock().unwrap().get(id) {
+            Some(c) => {
+                c.cancel(pause);
+                true
+            }
+            None => false,
+        }
+    }
+    pub fn active(&self) -> usize {
+        self.0.lock().unwrap().len()
+    }
+}
+
+pub fn addr_string(a: &SocketAddr) -> String {
+    a.ip().to_string()
+}
