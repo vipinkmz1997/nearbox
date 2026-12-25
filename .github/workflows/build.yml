@@ -221,9 +221,17 @@ jobs:
           path: /tmp/dist
       - name: Commit the latest installer and APK to downloads/
         run: |
-          git fetch -q origin main
+          git fetch -q --depth=100 origin main
           if [ "$(git rev-parse origin/main)" != "$GITHUB_SHA" ]; then
-            echo "A newer commit is on main; its build will update downloads/."; exit 0
+            # Newer commits that only touch the website don't rebuild the apps, so this build
+            # still publishes. Any other newer commit has its own build, which will publish.
+            if ! NEWER=$(git diff --name-only "$GITHUB_SHA" origin/main 2>/dev/null); then
+              echo "Can't compare with main; leaving downloads/ to the newer build."; exit 0
+            fi
+            if echo "$NEWER" | grep -qvE '^(site/|\.github/workflows/pages\.yml$)'; then
+              echo "A newer commit is on main; its build will update downloads/."; exit 0
+            fi
+            git checkout -q -B main origin/main
           fi
           mkdir -p downloads
           cp /tmp/dist/nearbox-android/Nearbox.apk downloads/Nearbox.apk
