@@ -7,6 +7,8 @@ architecture and roadmap" (kept in sync with this file). Byte-level protocol: `p
 
 | Area | State | How it was checked |
 |---|---|---|
+| 2026-12-25 | fix | CI build #8 hung for 30 minutes in the Windows engine test `corrupted_bytes_never_reach_disk`: the Windows sender waited forever on a write the other side never read. The sender now gives up after 45 s of a blocked write, the test proxy no longer breaks after its fault, tests fail after 150 s, and every CI job has a time limit. |
+| 2026-12-25 | fix | Windows app: the transfer row blinked during transfers (every progress update rebuilt it and replayed its fade-in). Rows now update in place; the UI preview job checks it. Latest installer and APK live in `downloads/`. |
 | Transfer engine, Windows side (Rust) | Done | 20 automated tests on Linux and on Windows (GitHub runner) |
 | Transfer engine, Android side (Kotlin) | Done | 12 automated tests on the JVM |
 | Both engines talking to each other | Done | Interop script: real TLS transfers in both directions |

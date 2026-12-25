@@ -103,7 +103,10 @@ async fn send_paths(t: &Tx, addr: SocketAddr, paths: &[PathBuf], tid: Option<Str
         empty_dirs: sel.empty_dirs,
     };
     let (etx, mut erx) = mpsc::unbounded_channel();
-    let rep = sender::send(&t.id, &t.local, req, Some(etx), Control::new()).await;
+    // A hung transfer must fail the test with a clear message, not stall CI.
+    let rep = tokio::time::timeout(Duration::from_secs(150), sender::send(&t.id, &t.local, req, Some(etx), Control::new()))
+        .await
+        .expect("sender did not finish within 150 s");
     let mut sas = Vec::new();
     while let Ok(e) = erx.try_recv() {
         if let Event::Connected { sas: s, .. } = e {
@@ -282,7 +285,7 @@ async fn proxy(target: SocketAddr, cut: Option<u64>, flip_instead: bool, rate: O
                             Ok(0) | Err(_) => break,
                             Ok(n) => n,
                         };
-                        if fault && total + n as u64 >= cut {
+                        if fault && total < cut && total + n as u64 >= cut {
                             if flip_instead {
                                 let k = (cut - total) as usize;
                                 buf[k] ^= 0xff;
