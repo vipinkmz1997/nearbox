@@ -52,7 +52,8 @@ class MediaStoreReceiveStore(private val ctx: Context) : ReceiveStore {
         }
     }
 
-    override fun open(senderId: String, transferId: String, files: List<OfferFile>, dirs: List<String>): ReceiveSession {
+    override fun open(senderId: String, transferId: String, files: List<OfferFile>, dirs: List<String>, merge: Boolean): ReceiveSession {
+        // Android picks unique names itself and keeps folders as they are, so a sync merges by default.
         val tid = transferId.filter { it.isLetterOrDigit() }.take(32)
         val stateFile = File(stateDir, "${senderId.take(16)}-$tid.json")
         val state = runCatching { State.parse(stateFile.readText()) }.getOrElse { State() }

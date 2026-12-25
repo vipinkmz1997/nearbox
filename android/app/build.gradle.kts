@@ -13,7 +13,7 @@ android {
         minSdk = 29
         targetSdk = 35
         versionCode = (System.getenv("NEARBOX_VERSION_CODE") ?: "1").toInt()
-        versionName = System.getenv("NEARBOX_VERSION_NAME") ?: "0.1.0"
+        versionName = System.getenv("NEARBOX_VERSION_NAME") ?: "0.2.0"
     }
 
     signingConfigs {

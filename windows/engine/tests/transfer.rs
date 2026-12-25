@@ -101,6 +101,8 @@ async fn send_paths(t: &Tx, addr: SocketAddr, paths: &[PathBuf], tid: Option<Str
         transfer_id: tid.unwrap_or_else(sender::new_transfer_id),
         files: sel.files,
         empty_dirs: sel.empty_dirs,
+        text: None,
+        sync: None,
     };
     let (etx, mut erx) = mpsc::unbounded_channel();
     // A hung transfer must fail the test with a clear message, not stall CI.
@@ -379,7 +381,7 @@ async fn malicious_paths_are_rejected() {
         write_msg(&mut wr, &Msg::Hello { v: 1, name: "evil".into(), dev: "pc".into(), commit: Some(crypto::sha256_hex(&na)), nonce: None, token: None }).await.unwrap();
         let _ = read_msg(&mut rd, 5, "hello").await.unwrap();
         write_msg(&mut wr, &Msg::Reveal { nonce: hex::encode(na) }).await.unwrap();
-        write_msg(&mut wr, &Msg::Offer { id: "0".repeat(32), files: vec![WireFile { p: evil.into(), s: 4, m: 0 }], dirs: vec![] }).await.unwrap();
+        write_msg(&mut wr, &Msg::Offer { id: "0".repeat(32), files: vec![WireFile { p: evil.into(), s: 4, m: 0 }], dirs: vec![], text: None, sync: None }).await.unwrap();
         match read_msg(&mut rd, 5, "answer").await.unwrap() {
             Msg::Decline { reason } => assert_eq!(reason, "invalid", "{evil}"),
             m => panic!("{evil}: expected decline, got {}", m.name()),
@@ -433,4 +435,88 @@ async fn big_file_1gb() {
     next_report(&mut rx).await;
     println!("1 GiB in {secs:.2} s = {:.0} MB/s (loopback, TLS, hashing both sides)", 1073.741824 / secs);
     assert_eq!(hash_file(&p), hash_file(&rx.dir.join("big.mkv")));
+}
+
+async fn send_extra(t: &Tx, addr: SocketAddr, files: Vec<items::SendItem>, text: Option<String>, sync: Option<String>) -> TransferReport {
+    let req = sender::SendRequest {
+        addr,
+        expected_id: None,
+        qr_token: None,
+        transfer_id: sender::new_transfer_id(),
+        files,
+        empty_dirs: vec![],
+        text,
+        sync,
+    };
+    tokio::time::timeout(Duration::from_secs(150), sender::send(&t.id, &t.local, req, None, Control::new()))
+        .await
+        .expect("sender did not finish within 150 s")
+}
+
+fn item(path: &Path, rel: &str) -> items::SendItem {
+    items::SendItem { rel: rel.into(), path: path.to_path_buf(), size: std::fs::metadata(path).unwrap().len(), mtime_ms: 1 }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn text_arrives_without_files() {
+    let mut rx = start_rx(Policy::Accept).await;
+    let t = tx();
+    let text = "https://example.com/a?b=1\nsecond line ✓".to_string();
+    let rep = send_extra(&t, rx.addr, vec![], Some(text.clone()), None).await;
+    assert!(matches!(rep.outcome, Outcome::Completed), "{:?}", rep.outcome);
+    let rrep = next_report(&mut rx).await;
+    assert!(matches!(rrep.outcome, Outcome::Completed));
+    assert_eq!(rrep.text.as_deref(), Some(text.as_str()));
+    // Nothing was written apart from the (empty) staging folder.
+    let names: Vec<_> = std::fs::read_dir(&rx.dir).map(|d| d.flatten().map(|e| e.file_name()).collect()).unwrap_or_default();
+    assert!(names.iter().all(|n| n == ".nearbox-parts"), "{names:?}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn empty_text_is_refused() {
+    let mut rx = start_rx(Policy::Accept).await;
+    let t = tx();
+    let rep = send_extra(&t, rx.addr, vec![], Some(String::new()), None).await;
+    assert!(matches!(rep.outcome, Outcome::Declined(ref r) if r == "invalid"), "{:?}", rep.outcome);
+    let _ = next_report(&mut rx).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn sync_merges_into_one_folder() {
+    let mut rx = start_rx(Policy::Accept).await;
+    let src = tempfile::tempdir().unwrap();
+    write_random(&src.path().join("a.jpg"), 50_000, 7);
+    write_random(&src.path().join("b.jpg"), 60_000, 8);
+    let t = tx();
+    let rep = send_extra(&t, rx.addr, vec![item(&src.path().join("a.jpg"), "Camera/a.jpg")], None, Some("Camera".into())).await;
+    assert!(matches!(rep.outcome, Outcome::Completed), "{:?}", rep.outcome);
+    let _ = next_report(&mut rx).await;
+    // A second sync adds to the same folder instead of making "Camera (1)".
+    let rep = send_extra(&t, rx.addr, vec![item(&src.path().join("b.jpg"), "Camera/b.jpg")], None, Some("Camera".into())).await;
+    assert!(matches!(rep.outcome, Outcome::Completed), "{:?}", rep.outcome);
+    let rrep = next_report(&mut rx).await;
+    assert_eq!(rrep.files[0].saved_as.as_deref(), Some("Camera/b.jpg"));
+    assert_eq!(hash_file(&src.path().join("a.jpg")), hash_file(&rx.dir.join("Camera/a.jpg")));
+    assert_eq!(hash_file(&src.path().join("b.jpg")), hash_file(&rx.dir.join("Camera/b.jpg")));
+    assert!(!rx.dir.join("Camera (1)").exists());
+    // A normal send of a folder with the same name still gets its own folder.
+    std::fs::create_dir_all(src.path().join("Camera")).unwrap();
+    std::fs::copy(src.path().join("a.jpg"), src.path().join("Camera/a.jpg")).unwrap();
+    let (rep, _) = send_paths(&t, rx.addr, &[src.path().join("Camera")], None, None).await;
+    assert!(matches!(rep.outcome, Outcome::Completed));
+    let _ = next_report(&mut rx).await;
+    assert!(rx.dir.join("Camera (1)/a.jpg").exists());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn sync_refuses_files_outside_its_folder() {
+    let mut rx = start_rx(Policy::Accept).await;
+    let src = tempfile::tempdir().unwrap();
+    write_random(&src.path().join("a.jpg"), 1000, 9);
+    let t = tx();
+    for (rel, label) in [("Other/a.jpg", "Camera"), ("a.jpg", "Camera"), ("Camera/a.jpg", "Camera/x"), ("../a.jpg", "..")] {
+        let rep = send_extra(&t, rx.addr, vec![item(&src.path().join("a.jpg"), rel)], None, Some(label.into())).await;
+        assert!(matches!(rep.outcome, Outcome::Declined(ref r) if r == "invalid"), "{rel} {label}: {:?}", rep.outcome);
+        let _ = next_report(&mut rx).await;
+    }
 }

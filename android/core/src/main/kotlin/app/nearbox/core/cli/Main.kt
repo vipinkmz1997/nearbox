@@ -33,6 +33,7 @@ fun main(args: Array<String>) {
         "transfer_id" to r.transferId, "outcome" to r.outcome.kind, "bytes_total" to r.bytesTotal,
         "bytes_transferred" to r.bytesTransferred, "elapsed_ms" to r.elapsedMs,
         "files" to r.files.map { mapOf("path" to it.path, "saved_as" to it.savedAs, "ok" to it.ok, "error" to it.error) },
+        "text" to r.text,
         "detail" to ((r.outcome as? Outcome.Failed)?.message ?: (r.outcome as? Outcome.Declined)?.reason),
     )
 
@@ -50,7 +51,8 @@ fun main(args: Array<String>) {
             val rx = Receiver(id, local, { store }, object : EngineListener {
                 override fun onOffer(offer: IncomingOffer) {
                     out(mapOf("event" to "offer", "id" to offer.transferId, "sas" to offer.sas, "files" to offer.files.size.toLong(),
-                        "bytes" to offer.totalBytes, "have" to offer.alreadyHaveBytes, "from" to offer.peer.name))
+                        "bytes" to offer.totalBytes, "have" to offer.alreadyHaveBytes, "from" to offer.peer.name,
+                        "text" to offer.text, "sync" to offer.sync))
                     offer.respond(!decline)
                 }
                 override fun onProgress(p: Progress) {
@@ -80,7 +82,7 @@ fun main(args: Array<String>) {
             val control = Control()
             val stopAfter = (arg("--cancel-after") ?: arg("--pause-after"))?.toLong()
             val pause = arg("--pause-after") != null
-            val req = SendRequest(host, port, arg("--id") ?: app.nearbox.core.Crypto.randomHex(16), files, dirs, arg("--expect"), arg("--token"))
+            val req = SendRequest(host, port, arg("--id") ?: app.nearbox.core.Crypto.randomHex(16), files, dirs, arg("--expect"), arg("--token"), arg("--text"), arg("--sync"))
             var last = 0L
             val r = Sender(id, local).send(req, object : EngineListener {
                 override fun onConnected(transferId: String, peer: PeerInfo, sas: String) =

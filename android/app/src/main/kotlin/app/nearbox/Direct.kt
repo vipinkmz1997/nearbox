@@ -13,7 +13,10 @@ import android.net.wifi.WifiNetworkSpecifier
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import app.nearbox.core.DevType
 import app.nearbox.core.Protocol
+import java.net.Inet4Address
+import java.net.NetworkInterface
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.EncodeHintType
 import com.google.zxing.qrcode.QRCodeWriter
@@ -28,6 +31,7 @@ object Direct {
         val token: String?,
         val ssid: String?,
         val password: String?,
+        val dev: DevType = DevType.PC,
     )
 
     /** Parses `nearbox://pair?...` (from a PC's QR code) or a plain address like `192.168.1.23[:port]`. */
@@ -35,15 +39,18 @@ object Direct {
         val t = text.trim()
         if (t.startsWith("nearbox://", ignoreCase = true)) {
             val u = Uri.parse(t)
-            val host = u.getQueryParameter("h")?.takeIf { it.isNotBlank() } ?: return null
+            val ssid = u.getQueryParameter("s")?.takeIf { it.isNotEmpty() }
+            // A phone hotspot code may have no address: the phone that joins uses the network's gateway.
+            val host = u.getQueryParameter("h")?.takeIf { it.isNotBlank() } ?: if (ssid != null) "" else return null
             return PairLink(
                 host = host,
                 port = u.getQueryParameter("p")?.toIntOrNull() ?: Protocol.TCP_PORT,
                 id = u.getQueryParameter("id")?.takeIf { it.length == 64 },
                 name = u.getQueryParameter("n"),
                 token = u.getQueryParameter("t"),
-                ssid = u.getQueryParameter("s"),
+                ssid = ssid,
                 password = u.getQueryParameter("k"),
+                dev = DevType.parse(u.getQueryParameter("d")),
             )
         }
         val m = Regex("^(\\d{1,3}(?:\\.\\d{1,3}){3})(?::(\\d{1,5}))?$").find(t) ?: return null
@@ -54,11 +61,36 @@ object Direct {
 
     private var joinCallback: ConnectivityManager.NetworkCallback? = null
 
+    /** `nearbox://pair` link for this phone, so another phone can scan it. Adds the hotspot when given. */
+    fun phoneLink(host: String?, port: Int, id: String, name: String, token: String, hotspot: PhoneHotspot? = null): String {
+        fun enc(v: String) = Uri.encode(v)
+        val b = StringBuilder("nearbox://pair?v=1")
+        if (!host.isNullOrEmpty()) b.append("&h=").append(enc(host))
+        b.append("&p=").append(port).append("&id=").append(id).append("&n=").append(enc(name)).append("&t=").append(token).append("&d=android")
+        if (hotspot != null) b.append("&s=").append(enc(hotspot.ssid)).append("&k=").append(enc(hotspot.password))
+        return b.toString()
+    }
+
     /**
-     * Joins the PC's own network (no internet) and routes this app's traffic over it.
-     * Android shows a one-time system prompt to allow it.
+     * This phone's address on the hotspot it hosts. Android doesn't say which interface that is,
+     * so this prefers hotspot-style interface names and otherwise any address that isn't [stationIp].
      */
-    fun joinWifi(ctx: Context, ssid: String, password: String, onResult: (Boolean) -> Unit) {
+    fun hotspotIp(stationIp: String?): String? = runCatching {
+        val all = NetworkInterface.getNetworkInterfaces().toList().filter { it.isUp && !it.isLoopback }
+            .flatMap { i -> i.inetAddresses.toList().filterIsInstance<Inet4Address>().filter { it.isSiteLocalAddress }.map { i.name to (it.hostAddress ?: "") } }
+            .filter { it.second.isNotEmpty() && it.second != stationIp }
+        val ap = Regex("^(swlan|ap|softap|wlan[1-9]|wigig)", RegexOption.IGNORE_CASE)
+        (all.firstOrNull { ap.containsMatchIn(it.first) } ?: all.firstOrNull { !it.first.startsWith("rmnet") && !it.first.startsWith("ccmni") })?.second
+    }.getOrNull()
+
+    /**
+     * Joins another device's own network (no internet) and routes this app's traffic over it.
+     * Android shows a one-time system prompt to allow it. [onResult] gets the network's gateway
+     * address (the device that hosts it), or null when joining failed.
+     */
+    fun joinWifi(ctx: Context, ssid: String, password: String, onResult: (Boolean) -> Unit) = joinWifiGateway(ctx, ssid, password) { ok, _ -> onResult(ok) }
+
+    fun joinWifiGateway(ctx: Context, ssid: String, password: String, onResult: (Boolean, String?) -> Unit) {
         val cm = ctx.getSystemService(ConnectivityManager::class.java)
         leaveWifi(ctx)
         val spec = WifiNetworkSpecifier.Builder().setSsid(ssid).setWpa2Passphrase(password).build()
@@ -71,13 +103,18 @@ object Direct {
         val cb = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) {
                 cm.bindProcessToNetwork(network)
-                main.post { onResult(true) }
+                val lp = runCatching { cm.getLinkProperties(network) }.getOrNull()
+                val gw = lp?.let { p ->
+                    (if (Build.VERSION.SDK_INT >= 30) p.dhcpServerAddress?.hostAddress else null)
+                        ?: p.routes.firstOrNull { it.hasGateway() && it.gateway is Inet4Address }?.gateway?.hostAddress
+                }
+                main.post { onResult(true, gw) }
             }
-            override fun onUnavailable() { main.post { onResult(false) } }
+            override fun onUnavailable() { main.post { onResult(false, null) } }
             override fun onLost(network: Network) { cm.bindProcessToNetwork(null) }
         }
         joinCallback = cb
-        runCatching { cm.requestNetwork(req, cb, 60_000) }.onFailure { main.post { onResult(false) } }
+        runCatching { cm.requestNetwork(req, cb, 60_000) }.onFailure { main.post { onResult(false, null) } }
     }
 
     fun leaveWifi(ctx: Context) {

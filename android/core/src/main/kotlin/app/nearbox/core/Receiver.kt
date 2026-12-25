@@ -108,8 +108,12 @@ class Receiver(
         val wireFiles = offer.list("files") ?: emptyList()
         val wireDirs = offer.list("dirs") ?: emptyList()
         fun decline(reason: String) = w.msg(mapOf("t" to "decline", "reason" to reason))
+        val text = offer["text"] as? String
+        val rawSync = offer["sync"]
+        val sync = (rawSync as? String)?.let { SafePaths.sanitize(it) }?.takeIf { '/' !in it }
 
-        var valid = (wireFiles.isNotEmpty() || wireDirs.isNotEmpty()) && wireFiles.size <= Protocol.MAX_FILES &&
+        var valid = (wireFiles.isNotEmpty() || wireDirs.isNotEmpty() || !text.isNullOrEmpty()) &&
+            (text == null || text.toByteArray().size <= Protocol.MAX_TEXT) && (rawSync == null || sync != null) && wireFiles.size <= Protocol.MAX_FILES &&
             wireDirs.size <= Protocol.MAX_DIRS && transferId.length == 32 && transferId.all { Character.digit(it, 16) >= 0 }
         val files = ArrayList<OfferFile>()
         val dirs = ArrayList<String>()
@@ -118,7 +122,7 @@ class Receiver(
                 @Suppress("UNCHECKED_CAST") val m = f as? Map<String, Any?>
                 val path = m?.str("p")?.let { SafePaths.sanitize(it) }
                 val size = m?.long("s")
-                if (path == null || size == null || size < 0) { valid = false; break }
+                if (path == null || size == null || size < 0 || (sync != null && !path.startsWith("$sync/"))) { valid = false; break }
                 files.add(OfferFile(path, size, m.long("m") ?: 0))
             }
             for (d in wireDirs) {
@@ -129,7 +133,7 @@ class Receiver(
         }
         val total = files.sumOf { it.size }
         fun report(o: Outcome, files: List<FileResult> = emptyList(), transferred: Long = 0, elapsed: Long = 0) =
-            TransferReport(transferId, Direction.RECEIVE, p.peer, o, files, total, transferred, elapsed)
+            TransferReport(transferId, Direction.RECEIVE, p.peer, o, files, total, transferred, elapsed, if (o == Outcome.Completed) text else null)
         if (!valid) {
             decline("invalid")
             listener.onFinished(report(Outcome.Declined("invalid")))
@@ -139,7 +143,7 @@ class Receiver(
         var pendingKey: String? = peerId
 
         val st = store()
-        val session = st.open(peerId, transferId, files, dirs)
+        val session = st.open(peerId, transferId, files, dirs, sync != null)
         val existing = files.indices.map { runCatching { session.existing(it) }.getOrElse { Existing.None } }.toMutableList()
         val have = existing.mapIndexed { i, e ->
             when (e) { is Existing.Partial -> e.len; is Existing.Done -> files[i].size; else -> 0L }
@@ -154,7 +158,7 @@ class Receiver(
 
         // Ask the user, while watching for the sender giving up.
         val answer = CompletableFuture<Boolean>()
-        listener.onOffer(IncomingOffer(transferId, p.peer, p.sas, p.qrVerified, files, dirs.size, total, haveTotal) { answer.complete(it) })
+        listener.onOffer(IncomingOffer(transferId, p.peer, p.sas, p.qrVerified, files, dirs.size, total, haveTotal, text, sync) { answer.complete(it) })
         val deadline = System.currentTimeMillis() + 120_000
         var accepted: Boolean? = null
         while (accepted == null) {

@@ -79,6 +79,35 @@ wait $SENDER || true
 grep -q declined "$W/send3.log" || fail "decline not reported: $(cat "$W/send3.log")"
 echo "   ok: PC was told the phone declined"
 
+log "PC -> phone: text lands on the phone"
+"$CLI" send --to 127.0.0.1:54000 --identity "$W/pc-id" --name "CI-PC" --text "hello from CI https://example.com/x" > "$W/text.log" 2>&1 &
+SENDER=$!
+sleep 3
+shot "offer-text"
+tap_text "Accept" || fail "no Accept button for the text"
+wait $SENDER || fail "text send failed: $(cat "$W/text.log")"
+grep -q '"completed"' "$W/text.log" || fail "text not completed: $(cat "$W/text.log")"
+sleep 1
+shot "text-received"
+tap_text "Copy" || fail "the received text was not shown on the phone"
+echo "   ok: phone accepted and showed the text"
+
+log "trusted device with auto-accept: the second send needs no tap"
+"$CLI" send --to 127.0.0.1:54000 --identity "$W/pc-id" --name "CI-PC" "$W/beach.jpg" > "$W/send4.log" 2>&1 &
+SENDER=$!
+sleep 3
+tap_text "Remember this device" || fail "no Remember checkbox"
+sleep 1
+shot "offer-remember"
+tap_text "Accept" || fail "no Accept button when trusting"
+wait $SENDER || fail "trusted send failed: $(cat "$W/send4.log")"
+"$CLI" send --to 127.0.0.1:54000 --identity "$W/pc-id" --name "CI-PC" "$W/beach.jpg" > "$W/send5.log" 2>&1 &
+SENDER=$!
+for _ in $(seq 1 40); do kill -0 $SENDER 2>/dev/null || break; sleep 1; done
+kill -0 $SENDER 2>/dev/null && { kill $SENDER; fail "auto-accept didn't happen (still waiting for a tap)"; }
+grep -q '"completed"' "$W/send5.log" || fail "auto-accepted send not completed: $(cat "$W/send5.log")"
+echo "   ok: the trusted PC's send was accepted without a tap"
+
 log "phone -> PC: share a file into Nearbox, PC receives"
 mkdir -p "$W/pc-inbox"
 "$CLI" receive --dir "$W/pc-inbox" --port 54001 --once --identity "$W/pc-id" --name "CI-PC" > "$W/recv.log" 2>&1 &
@@ -96,4 +125,17 @@ kill -0 $RECEIVER 2>/dev/null && fail "PC never received the file: $(cat "$W/rec
 grep -q '"completed"' "$W/recv.log" || fail "receive not completed: $(cat "$W/recv.log")"
 cmp "$W/trip.mp4" "$W/pc-inbox/trip.mp4" || fail "file differs on the PC side"
 echo "   ok: phone sent trip.mp4 to the PC, byte-identical; pairing code on PC: $(grep -o '"sas":"[0-9]*"' "$W/recv.log")"
+
+log "phone -> PC: share text from another app"
+"$CLI" receive --dir "$W/pc-inbox" --port 54001 --once --identity "$W/pc-id" --name "CI-PC" > "$W/recv2.log" 2>&1 &
+RECEIVER=$!
+sleep 1
+adb shell am start -a android.intent.action.SEND -t text/plain --es android.intent.extra.TEXT "'note from the phone'" -n $PKG/.MainActivity > /dev/null
+sleep 2
+shot "share-text"
+tap_text "Send to CI-PC" || fail "the text sheet didn't offer the PC"
+for _ in $(seq 1 30); do kill -0 $RECEIVER 2>/dev/null || break; sleep 1; done
+kill -0 $RECEIVER 2>/dev/null && fail "PC never received the text: $(cat "$W/recv2.log")"
+grep -q 'note from the phone' "$W/recv2.log" || fail "text didn't arrive: $(cat "$W/recv2.log")"
+echo "   ok: text shared from another app reached the PC"
 echo "ANDROID E2E PASSED"

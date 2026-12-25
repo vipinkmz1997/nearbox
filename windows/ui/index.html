@@ -44,7 +44,9 @@
             <div class="drop-actions">
               <button class="btn primary" id="pickFilesBtn">Choose files</button>
               <button class="btn" id="pickFolderBtn">Choose folder</button>
+              <button class="btn" id="sendTextBtn" title="Send text or what you copied">Send text</button>
             </div>
+            <div class="drop-hint muted small">Tip: right-click any file in Explorer and pick “Send with Nearbox”.</div>
           </div>
         </div>
 
@@ -68,6 +70,14 @@
         </div>
       </section>
 
+      <section class="panel sync-panel" id="syncPanel">
+        <div class="panel-head">
+          <h2>Folder sync</h2>
+          <span class="muted small" id="syncHint"></span>
+        </div>
+        <div id="syncBody"></div>
+      </section>
+
       <section class="panel">
         <div class="panel-head">
           <h2>Transfers</h2>
@@ -82,6 +92,11 @@
   <!-- Incoming offer -->
   <div class="overlay hidden" id="offerOverlay">
     <div class="modal offer" id="offerModal"></div>
+  </div>
+
+  <!-- Files handed over from Explorer -->
+  <div class="overlay hidden" id="shareOverlay">
+    <div class="modal" id="shareModal"></div>
   </div>
 
   <!-- Settings -->

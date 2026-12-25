@@ -1,7 +1,15 @@
 package app.nearbox
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
 import android.net.Uri
+import android.os.Handler
+import android.os.Looper
+import androidx.core.content.pm.ShortcutInfoCompat
+import androidx.core.content.pm.ShortcutManagerCompat
+import androidx.core.graphics.drawable.IconCompat
 import android.net.wifi.WifiManager
 import app.nearbox.core.Controls
 import app.nearbox.core.Crypto
@@ -30,6 +38,8 @@ import java.net.Inet4Address
 import java.net.NetworkInterface
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 data class Device(
     val id: String,
@@ -60,6 +70,8 @@ data class TransferUi(
     val filesTotal: Int = 0,
     val currentFile: String = "",
     val speedBps: Double = 0.0,
+    /** files | text | sync */
+    val kind: String = "files",
 )
 
 data class OfferUi(
@@ -72,7 +84,23 @@ data class OfferUi(
     val bytes: Long,
     val haveBytes: Long,
     val sample: List<String>,
+    /** Text sent with the offer (first 2000 characters). */
+    val text: String? = null,
+    val textLen: Int = 0,
+    val sync: String? = null,
 )
+
+/** What the folder sync is doing, for the screen. */
+data class SyncUi(
+    val running: Boolean = false,
+    val lastMs: Long = 0,
+    val lastFiles: Int = 0,
+    val synced: Int = 0,
+    val error: String? = null,
+)
+
+/** Text that just arrived, shown once on screen. */
+data class ReceivedText(val from: String, val text: String, val copied: Boolean)
 
 /** Everything the app does, independent of screens. One instance per process. */
 class Engine(private val ctx: Context) : EngineListener {
@@ -98,7 +126,21 @@ class Engine(private val ctx: Context) : EngineListener {
     /** Short messages for the UI (toasts). */
     val messages = MutableSharedFlow<String>(extraBufferCapacity = 16)
 
+    private val _sync = MutableStateFlow(SyncUi())
+    val sync: StateFlow<SyncUi> = _sync
+    /** Text that arrived while the app was open (the screen offers Copy and Open link). */
+    val receivedText = MutableSharedFlow<ReceivedText>(extraBufferCapacity = 4)
+
+    private val main = Handler(Looper.getMainLooper())
     private val responders = ConcurrentHashMap<String, (Boolean) -> Unit>()
+    private val recvKind = ConcurrentHashMap<String, String>()
+    private val sentText = ConcurrentHashMap<String, String>()
+    private val syncing = AtomicBoolean(false)
+    @Volatile private var syncTid: String? = null
+    @Volatile private var syncBatch: Map<String, String> = emptyMap()
+    @Volatile private var syncRetryAfter = 0L
+    private val synced: MutableSet<String> = java.util.Collections.synchronizedSet(prefs.loadSynced())
+    private val ticker = Executors.newSingleThreadScheduledExecutor { r -> Thread(r, "nearbox-sync").apply { isDaemon = true } }
     private val approved = ConcurrentHashMap.newKeySet<String>()
     private val sendMeta = ConcurrentHashMap<String, Triple<List<PickedItem>, String, Int>>()
     private var receiver: Receiver? = null
@@ -108,6 +150,10 @@ class Engine(private val ctx: Context) : EngineListener {
 
     init {
         prefs.settings.value.let { local.name = it.name }
+        _sync.value = SyncUi(synced = synced.size)
+        // Folder sync checks the folder every 20 s while Nearbox is looking for devices.
+        ticker.scheduleWithFixedDelay({ runCatching { if (discovery != null) maybeSync() } }, 20, 20, TimeUnit.SECONDS)
+        updateShortcuts()
     }
 
     // ---------------- lifecycle ----------------
@@ -167,6 +213,7 @@ class Engine(private val ctx: Context) : EngineListener {
 
     private fun rebuildDevices() {
         val trusted = prefs.settings.value.trusted.associateBy { it.id }
+        val before = _devices.value
         val list = ArrayList<Device>()
         val seen = HashSet<String>()
         for (p in discovered.value) {
@@ -177,12 +224,16 @@ class Engine(private val ctx: Context) : EngineListener {
         for (m in manual.value.values) if (m.id !in seen) list.add(m.copy(trusted = m.id in trusted))
         list.sortWith(compareBy<Device>({ !it.trusted }, { it.name.lowercase() }))
         _devices.value = list
+        // The sync device just came nearby: copy what's new right away.
+        prefs.settings.value.sync?.let { c ->
+            if (before.none { it.id == c.deviceId && it.receiving } && list.any { it.id == c.deviceId && it.receiving }) io.execute { maybeSync() }
+        }
     }
 
     /** Adds a device from a QR link or a typed address and pokes it. */
     fun addManual(link: Direct.PairLink) {
         val id = link.id ?: ("manual-" + link.host)
-        manual.update { it + (id to Device(id, link.name ?: link.host, DevType.PC, link.host, link.port, false, true, link.token)) }
+        manual.update { it + (id to Device(id, link.name ?: link.host, link.dev, link.host, link.port, false, true, link.token)) }
         discovery?.announceTo(link.host)
         rebuildDevices()
     }
@@ -203,7 +254,40 @@ class Engine(private val ctx: Context) : EngineListener {
 
     fun setReceiveMode(mode: String) { prefs.update { it.copy(receiveMode = mode) }; refreshServices() }
     fun setTheme(theme: String) = prefs.update { it.copy(theme = theme) }
-    fun forget(id: String) { prefs.update { s -> s.copy(trusted = s.trusted.filter { it.id != id }) }; rebuildDevices() }
+    fun forget(id: String) {
+        prefs.update { s -> s.copy(trusted = s.trusted.filter { it.id != id }, sync = s.sync?.takeIf { it.deviceId != id }) }
+        rebuildDevices(); updateShortcuts()
+    }
+
+    /** Accept from a trusted device without asking (or ask again). */
+    fun setAutoAccept(id: String, on: Boolean) = prefs.update { s -> s.copy(trusted = s.trusted.map { if (it.id == id) it.copy(autoAccept = on) else it }) }
+
+    /** Trusts a nearby device (from the sync setup). */
+    fun trust(d: Device, auto: Boolean) {
+        if (d.manual && d.id.startsWith("manual-")) return
+        prefs.update { s ->
+            if (s.trusted.any { it.id == d.id }) s.copy(trusted = s.trusted.map { if (it.id == d.id) it.copy(autoAccept = auto || it.autoAccept) else it })
+            else s.copy(trusted = s.trusted + Trusted(d.id, d.name, d.dev, auto))
+        }
+        rebuildDevices(); updateShortcuts()
+    }
+
+    /** Trusted devices appear as direct targets in Android's share sheet. */
+    private fun updateShortcuts() {
+        runCatching {
+            val list = prefs.settings.value.trusted.take(4).map { t ->
+                ShortcutInfoCompat.Builder(ctx, "dev:" + t.id)
+                    .setShortLabel(t.name.ifEmpty { "Nearbox device" })
+                    .setLongLabel("Send to ${t.name}")
+                    .setIcon(IconCompat.createWithResource(ctx, R.mipmap.ic_launcher))
+                    .setIntent(Intent(ctx, MainActivity::class.java).setAction(Intent.ACTION_MAIN))
+                    .setLongLived(true)
+                    .setCategories(setOf(SHARE_CATEGORY))
+                    .build()
+            }
+            ShortcutManagerCompat.setDynamicShortcuts(ctx, list)
+        }
+    }
 
     // ---------------- sending ----------------
 
@@ -221,17 +305,33 @@ class Engine(private val ctx: Context) : EngineListener {
     fun send(device: Device, items: List<PickedItem>, emptyDirs: List<String> = emptyList(), transferId: String = Crypto.randomHex(16)) {
         if (!device.receiving) { messages.tryEmit("${device.name} isn't receiving files right now."); return }
         if (items.isEmpty() && emptyDirs.isEmpty()) { messages.tryEmit("Nothing to send."); return }
-        sendTo(device.ip, device.port, if (device.manual && device.id.startsWith("manual-")) null else device.id, device.token, device.name, device.dev, items, emptyDirs, transferId)
+        sendTo(device.ip, device.port, expectedOf(device), device.token, device.name, device.dev, items, emptyDirs, transferId)
     }
 
-    private fun sendTo(host: String, port: Int, expectedId: String?, token: String?, name: String, dev: DevType, items: List<PickedItem>, emptyDirs: List<String>, transferId: String) {
-        _transfers.update { it + (transferId to TransferUi(transferId, true, expectedId ?: "", name, dev, "connecting", bytesTotal = items.sumOf { i -> i.size }, filesTotal = items.size)) }
+    private fun expectedOf(d: Device) = if (d.manual && d.id.startsWith("manual-")) null else d.id
+
+    /** Sends text (for example the clipboard). It lands on the other device's clipboard. */
+    fun sendText(device: Device, text: String) {
+        if (text.isBlank()) { messages.tryEmit("There's no text to send."); return }
+        if (text.toByteArray().size > Protocol.MAX_TEXT) { messages.tryEmit("That text is too long to send (1 MB at most)."); return }
+        if (!device.receiving) { messages.tryEmit("${device.name} isn't receiving right now."); return }
+        val tid = Crypto.randomHex(16)
+        sentText[tid] = text
+        sendTo(device.ip, device.port, expectedOf(device), device.token, device.name, device.dev, emptyList(), emptyList(), tid, text = text)
+    }
+
+    private fun sendTo(
+        host: String, port: Int, expectedId: String?, token: String?, name: String, dev: DevType, items: List<PickedItem>,
+        emptyDirs: List<String>, transferId: String, text: String? = null, sync: String? = null,
+    ) {
+        val kind = if (sync != null) "sync" else if (text != null && items.isEmpty()) "text" else "files"
+        _transfers.update { it + (transferId to TransferUi(transferId, true, expectedId ?: "", name, dev, "connecting", bytesTotal = items.sumOf { i -> i.size }, filesTotal = items.size, kind = kind)) }
         sendMeta[transferId] = Triple(items, host, port)
         val control = controls.register(transferId)
         refreshServices()
         io.execute {
             val sources = items.map { UriSource(ctx, it) }
-            val report = Sender(identity, local).send(SendRequest(host, port, transferId, sources, emptyDirs, expectedId, token), this, control)
+            val report = Sender(identity, local).send(SendRequest(host, port, transferId, sources, emptyDirs, expectedId, token, text, sync), this, control)
             controls.remove(transferId)
             onFinished(report)
         }
@@ -244,40 +344,133 @@ class Engine(private val ctx: Context) : EngineListener {
         else messages.tryEmit("${h.peerName} isn't nearby.")
     }
 
+    // ---------------- folder sync ----------------
+
+    /** Keep the picked folder copied to a trusted device whenever it is nearby. */
+    fun setSync(tree: Uri, label: String, device: Device) {
+        trust(device, false)
+        val old = prefs.settings.value.sync
+        if (old?.treeUri != tree.toString()) { synced.clear(); prefs.saveSynced(emptySet()) }
+        prefs.update { it.copy(sync = SyncSettings(tree.toString(), label.replace('/', '_'), device.id, device.name)) }
+        syncRetryAfter = 0
+        _sync.value = SyncUi(synced = synced.size)
+        io.execute { maybeSync() }
+    }
+
+    /** Pause or resume folder sync; pausing also pauses a round that is running. */
+    fun pauseSync(paused: Boolean) {
+        prefs.update { s -> s.copy(sync = s.sync?.copy(paused = paused)) }
+        syncRetryAfter = 0
+        _sync.update { it.copy(error = null) }
+        if (paused) syncTid?.let { controls.cancel(it, true) } else io.execute { maybeSync() }
+    }
+
+    fun stopSync() {
+        syncTid?.let { controls.cancel(it, true) }
+        prefs.update { it.copy(sync = null) }
+        synced.clear(); prefs.saveSynced(emptySet())
+        _sync.value = SyncUi()
+    }
+
+    fun syncNow() { syncRetryAfter = 0; io.execute { maybeSync() } }
+
+    /** Starts a sync round if sync is on, its device is nearby and something in the folder is new. */
+    fun maybeSync() {
+        val c = prefs.settings.value.sync ?: return
+        if (c.paused || System.currentTimeMillis() < syncRetryAfter) return
+        val dev = _devices.value.firstOrNull { it.id == c.deviceId && it.receiving } ?: return
+        if (!syncing.compareAndSet(false, true)) return
+        var started = false
+        try {
+            val (files, _) = runCatching { Picks.walkTree(ctx, Uri.parse(c.treeUri)) }.getOrElse {
+                _sync.update { s -> s.copy(error = "Can't read the folder. Pick it again.", lastMs = System.currentTimeMillis()) }
+                syncRetryAfter = System.currentTimeMillis() + 60_000
+                return
+            }
+            // walkTree names the top folder after the provider's display name; sync uses the saved label.
+            val items = files.map { f -> f.copy(rel = c.label + "/" + f.rel.substringAfter('/')) }
+            fun key(f: PickedItem) = "${f.rel}\u0000${f.size}\u0000${f.mtime}"
+            val todo = items.filter { key(it) !in synced }.take(1000)
+            if (todo.isEmpty()) {
+                _sync.update { it.copy(error = null, lastMs = System.currentTimeMillis(), synced = synced.size) }
+                return
+            }
+            if (prefs.settings.value.sync?.paused != false) return
+            val tid = Crypto.randomHex(16)
+            syncBatch = todo.associate { it.rel to key(it) }
+            syncTid = tid
+            _sync.update { it.copy(running = true, error = null) }
+            started = true
+            sendTo(dev.ip, dev.port, dev.id, dev.token, dev.name, dev.dev, todo, emptyList(), tid, sync = c.label)
+        } finally {
+            if (!started) syncing.set(false)
+        }
+    }
+
+    private fun finishSyncRound(r: TransferReport) {
+        val batch = syncBatch
+        var copied = 0
+        r.files.filter { it.ok }.forEach { f -> batch[f.path]?.let { synced.add(it); copied++ } }
+        prefs.saveSynced(HashSet(synced))
+        val err = when (val o = r.outcome) {
+            is Outcome.Declined -> when (o.reason) {
+                "declined" -> "The other device declined. Turn on “Accept without asking” for this phone there."
+                "no_space" -> "The other device is out of space."
+                else -> "The other device refused (${o.reason})."
+            }
+            is Outcome.Failed -> "The connection dropped. Nearbox will try again."
+            else -> null
+        }
+        syncRetryAfter = when (r.outcome) {
+            is Outcome.Declined -> System.currentTimeMillis() + 10 * 60_000
+            is Outcome.Failed -> System.currentTimeMillis() + 60_000
+            else -> 0
+        }
+        _sync.value = SyncUi(false, System.currentTimeMillis(), copied, synced.size, err)
+        syncTid = null
+        syncBatch = emptyMap()
+        syncing.set(false)
+        if (r.outcome == Outcome.Completed) io.execute { Thread.sleep(500); maybeSync() }
+    }
+
     fun cancel(id: String, pause: Boolean) {
         if (!controls.cancel(id, pause)) respond(id, accept = false, remember = false)
     }
 
     // ---------------- receiving ----------------
 
-    fun respond(id: String, accept: Boolean, remember: Boolean) {
+    fun respond(id: String, accept: Boolean, remember: Boolean, auto: Boolean = false) {
         val offer = _offers.value.firstOrNull { it.id == id }
         _offers.update { l -> l.filter { it.id != id } }
         Notifications.cancelOffer(ctx, id)
         if (accept) {
             approved.add(id)
             if (remember && offer != null && prefs.settings.value.trusted.none { it.id == offer.peer.id }) {
-                prefs.update { it.copy(trusted = it.trusted + Trusted(offer.peer.id, offer.peer.name, offer.peer.dev)) }
-                rebuildDevices()
-            }
+                prefs.update { it.copy(trusted = it.trusted + Trusted(offer.peer.id, offer.peer.name, offer.peer.dev, auto)) }
+                rebuildDevices(); updateShortcuts()
+            } else if (auto && offer != null) setAutoAccept(offer.peer.id, true)
         }
         responders.remove(id)?.invoke(accept)
     }
 
     override fun onOffer(offer: IncomingOffer) {
         val s = prefs.settings.value
-        val trusted = s.trusted.any { it.id == offer.peer.id }
+        val t = s.trusted.firstOrNull { it.id == offer.peer.id }
+        val trusted = t != null
         if (s.receiveMode == "off" || (s.receiveMode == "trusted" && !trusted)) { offer.respond(false); return }
-        if (offer.transferId in approved) { offer.respond(true); return } // resuming a transfer the user already accepted
+        recvKind[offer.transferId] = if (offer.sync != null) "sync" else if (offer.text != null && offer.files.isEmpty()) "text" else "files"
+        // Resuming a transfer the user already accepted, or a trusted device let in without asking.
+        if (offer.transferId in approved || t?.autoAccept == true) { offer.respond(true); return }
         responders[offer.transferId] = offer.respond
         val ui = OfferUi(offer.transferId, offer.peer, offer.sas, trusted, offer.qrVerified, offer.files.size, offer.totalBytes,
-            offer.alreadyHaveBytes, offer.files.take(6).map { it.path })
+            offer.alreadyHaveBytes, offer.files.take(6).map { it.path }, offer.text?.take(2000), offer.text?.length ?: 0, offer.sync)
         _offers.update { it + ui }
         if (uiVisible == 0) Notifications.showOffer(ctx, ui)
     }
 
     override fun onOfferWithdrawn(transferId: String) {
         responders.remove(transferId)
+        recvKind.remove(transferId)
         _offers.update { l -> l.filter { it.id != transferId } }
         Notifications.cancelOffer(ctx, transferId)
     }
@@ -291,7 +484,8 @@ class Engine(private val ctx: Context) : EngineListener {
     }
 
     override fun onStarted(transferId: String, peer: PeerInfo, direction: Direction, bytesTotal: Long, filesTotal: Int) {
-        _transfers.update { it + (transferId to TransferUi(transferId, direction == Direction.SEND, peer.id, peer.name, peer.dev, "transferring", bytesTotal = bytesTotal, filesTotal = filesTotal)) }
+        val kind = recvKind.remove(transferId) ?: "files"
+        _transfers.update { it + (transferId to TransferUi(transferId, direction == Direction.SEND, peer.id, peer.name, peer.dev, "transferring", bytesTotal = bytesTotal, filesTotal = filesTotal, kind = kind)) }
         refreshServices()
     }
 
@@ -316,6 +510,11 @@ class Engine(private val ctx: Context) : EngineListener {
         }
         val send = r.direction == Direction.SEND
         val peerName = r.peer?.name ?: view?.peerName ?: "Unknown device"
+        val isSync = r.transferId == syncTid
+        if (isSync) finishSyncRound(r)
+        val kind = view?.kind ?: if (isSync) "sync" else "files"
+        val text = if (send) sentText.remove(r.transferId) else r.text
+        val syncLabel = if (isSync || kind == "sync") r.files.firstOrNull()?.path?.substringBefore('/') ?: prefs.settings.value.sync?.label else null
         prefs.addHistory(HistoryItem(
             id = r.transferId, send = send, peerId = r.peer?.id ?: view?.peerId ?: "", peerName = peerName,
             peerDev = r.peer?.dev ?: view?.peerDev ?: DevType.PC,
@@ -324,9 +523,15 @@ class Engine(private val ctx: Context) : EngineListener {
             names = r.files.filter { it.ok }.take(4).map { it.savedAs ?: it.path },
             items = if (send) meta?.first ?: emptyList() else emptyList(),
             addr = meta?.second, port = meta?.third ?: 0,
+            text = text?.take(4000), sync = syncLabel,
         ))
+        var copied = false
+        if (!send && outcome == "completed" && text != null) {
+            copied = copyToClipboard(text)
+            if (uiVisible > 0) receivedText.tryEmit(ReceivedText(peerName, text, copied)) else Notifications.showText(ctx, peerName, text, copied)
+        }
         val n = r.files.size
-        val msg = when (outcome) {
+        val msg = if (kind == "sync" && send) null else if (text != null && outcome == "completed") (if (send) "Text sent to $peerName" else null) else when (outcome) {
             "completed" -> if (send) "Sent $n file${if (n == 1) "" else "s"} to $peerName" else "Received $n file${if (n == 1) "" else "s"} from $peerName"
             "declined" -> if (send) (if (detail == "no_space") "$peerName doesn't have enough space" else "$peerName declined") else null
             "failed" -> "Transfer with $peerName was interrupted. You can resume it."
@@ -334,7 +539,26 @@ class Engine(private val ctx: Context) : EngineListener {
             else -> null
         }
         msg?.let { messages.tryEmit(it) }
-        if (!send && outcome == "completed" && uiVisible == 0) Notifications.showReceived(ctx, peerName, n)
+        if (!send && outcome == "completed" && text == null && uiVisible == 0) Notifications.showReceived(ctx, peerName, n)
         refreshServices()
+    }
+
+    /** Writing the clipboard is allowed from the background on Android 10+ (reading isn't). */
+    fun copyToClipboard(text: String): Boolean {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            return runCatching { ctx.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("Nearbox", text)); true }.getOrDefault(false)
+        }
+        val done = java.util.concurrent.CountDownLatch(1)
+        var ok = false
+        main.post {
+            ok = runCatching { ctx.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("Nearbox", text)); true }.getOrDefault(false)
+            done.countDown()
+        }
+        done.await(2, TimeUnit.SECONDS)
+        return ok
+    }
+
+    companion object {
+        const val SHARE_CATEGORY = "app.nearbox.SHARE_TARGET"
     }
 }

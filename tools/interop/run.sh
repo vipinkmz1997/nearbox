@@ -84,5 +84,22 @@ for dir in rust-to-kotlin kotlin-to-rust; do
   grep -q declined "$W/d.tx" || fail "decline not reported"
   [ ! -e "$W/in-d-$dir/Trip" ] || fail "declined files were written"
   echo "   ok: declined, nothing written"
+
+  echo "== $dir: text, then folder sync twice into one folder"
+  timeout 120 $RX receive --dir "$W/in-t-$dir" --port 54103 --once --identity "$W/id-trx-$dir" > "$W/t.rx" 2>/dev/null &
+  wait_listen "$W/t.rx"
+  $TX send --to 127.0.0.1:54103 --identity "$W/id-ttx-$dir" --text "Link: https://example.com/é?x=1" > "$W/t.tx" 2>/dev/null || fail "text send failed: $(cat "$W/t.tx")"
+  wait
+  got=$(field "$W/t.rx" finished "d['report']['text']")
+  [ "$got" = "Link: https://example.com/é?x=1" ] || fail "text arrived as '$got'"
+  for round in 1 2; do
+    timeout 120 $RX receive --dir "$W/in-s-$dir" --port 54104 --once --identity "$W/id-srx-$dir" > "$W/s.rx" 2>/dev/null &
+    wait_listen "$W/s.rx"
+    $TX send --to 127.0.0.1:54104 --identity "$W/id-stx-$dir" --sync Trip "$W/src/Trip" > "$W/s.tx" 2>/dev/null || fail "sync send failed: $(cat "$W/s.tx")"
+    wait
+  done
+  same "$W/src/Trip/day 1/IMG_0001.jpg" "$W/in-s-$dir/Trip/day 1/IMG_0001.jpg"
+  [ ! -e "$W/in-s-$dir/Trip (1)" ] || fail "sync made a second folder"
+  echo "   ok: text arrived intact; sync merged into the same folder"
 done
 echo "ALL INTEROP TESTS PASSED"

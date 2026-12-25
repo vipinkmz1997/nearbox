@@ -20,7 +20,7 @@ sealed class Existing {
 interface ReceiveStore {
     /** Free bytes at the destination, or -1 if unknown. */
     fun available(): Long
-    fun open(senderId: String, transferId: String, files: List<OfferFile>, dirs: List<String>): ReceiveSession
+    fun open(senderId: String, transferId: String, files: List<OfferFile>, dirs: List<String>, merge: Boolean = false): ReceiveSession
     fun cleanupOld() {}
 }
 
@@ -73,7 +73,7 @@ class FileReceiveStore(val root: File) : ReceiveStore {
         staging.listFiles()?.forEach { if (it.lastModified() < cutoff) it.delete() }
     }
 
-    override fun open(senderId: String, transferId: String, files: List<OfferFile>, dirs: List<String>): ReceiveSession {
+    override fun open(senderId: String, transferId: String, files: List<OfferFile>, dirs: List<String>, merge: Boolean): ReceiveSession {
         staging.mkdirs()
         if (!staging.isDirectory) throw IOException("cannot create ${staging.path}")
         val tid = transferId.filter { it.isLetterOrDigit() }.take(32)
@@ -85,6 +85,8 @@ class FileReceiveStore(val root: File) : ReceiveStore {
         val chosen = HashSet(state.top.values)
         for (t in tops) {
             if (t in state.top) continue
+            // Folder sync reuses the folder instead of making "Camera (1)".
+            if (merge) { state.top[t] = t; continue }
             val n = SafePaths.uniqueName(t) { exists(File(root, it)) || it in chosen }
             chosen.add(n)
             state.top[t] = n

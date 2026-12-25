@@ -18,6 +18,10 @@ import app.nearbox.ui.NearboxScreen
 class MainActivity : ComponentActivity() {
     /** Files shared into Nearbox from another app, waiting for a device. */
     val shared = mutableStateOf<List<Uri>>(emptyList())
+    /** Text shared into Nearbox from another app (a link, a note). */
+    val sharedText = mutableStateOf<String?>(null)
+    /** Device picked in the share sheet's direct targets ("dev:<id>"), if any. */
+    val shareTarget = mutableStateOf<String?>(null)
     /** A pairing link opened from outside (camera app). */
     val incomingLink = mutableStateOf<String?>(null)
 
@@ -44,8 +48,16 @@ class MainActivity : ComponentActivity() {
 
     private fun handle(intent: Intent?) {
         intent ?: return
+        if (intent.action == Intent.ACTION_SEND || intent.action == Intent.ACTION_SEND_MULTIPLE) {
+            shareTarget.value = intent.getStringExtra(Intent.EXTRA_SHORTCUT_ID)?.removePrefix("dev:")
+        }
         when (intent.action) {
-            Intent.ACTION_SEND -> IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)?.let { shared.value = listOf(it) }
+            Intent.ACTION_SEND -> {
+                val stream = IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)
+                val text = intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString()
+                if (stream != null) shared.value = listOf(stream)
+                else if (!text.isNullOrBlank()) sharedText.value = text
+            }
             Intent.ACTION_SEND_MULTIPLE -> IntentCompat.getParcelableArrayListExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)?.let { shared.value = it.toList() }
             Intent.ACTION_VIEW -> intent.dataString?.let { incomingLink.value = it }
         }

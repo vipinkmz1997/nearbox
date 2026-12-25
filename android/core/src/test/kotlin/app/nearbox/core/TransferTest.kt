@@ -153,4 +153,34 @@ class TransferTest {
         assertFalse(File(rx.dir.parentFile, "evil.txt").exists())
         assertTrue(rx.sas.isEmpty())
     }
+
+    @Test fun textArrivesWithoutFiles() {
+        val rx = Rx(Rx.Policy(Rx.Kind.ACCEPT))
+        val text = "https://example.com/?q=1\nline two ✓"
+        val r = sender.send(SendRequest("127.0.0.1", rx.port, files = emptyList(), text = text), null)
+        assertEquals(Outcome.Completed, r.outcome)
+        val rr = rx.report()
+        assertEquals(Outcome.Completed, rr.outcome)
+        assertEquals(text, rr.text)
+        assertEquals(Outcome.Declined("invalid"), sender.send(SendRequest("127.0.0.1", rx.port, files = emptyList(), text = ""), null).outcome)
+    }
+
+    @Test fun syncMergesIntoOneFolder() {
+        val rx = Rx(Rx.Policy(Rx.Kind.ACCEPT))
+        val src = createTempDirectory().toFile()
+        random(File(src, "Camera/a.jpg"), 40_000, 5)
+        val first = collectFiles(listOf(File(src, "Camera"))).first
+        assertEquals(Outcome.Completed, sender.send(SendRequest("127.0.0.1", rx.port, files = first, sync = "Camera"), null).outcome)
+        rx.report()
+        random(File(src, "Camera/b.jpg"), 50_000, 6)
+        val second = collectFiles(listOf(File(src, "Camera"))).first.filter { it.rel.endsWith("b.jpg") }
+        assertEquals(Outcome.Completed, sender.send(SendRequest("127.0.0.1", rx.port, files = second, sync = "Camera"), null).outcome)
+        assertEquals("Camera/b.jpg", rx.report().files.single().savedAs)
+        assertEquals(hash(File(src, "Camera/b.jpg")), hash(File(rx.dir, "Camera/b.jpg")))
+        assertFalse(File(rx.dir, "Camera (1)").exists())
+        // Files outside the sync folder, or a bad label, are refused.
+        val outside = collectFiles(listOf(File(src, "Camera/a.jpg"))).first
+        assertEquals(Outcome.Declined("invalid"), sender.send(SendRequest("127.0.0.1", rx.port, files = outside, sync = "Camera"), null).outcome)
+        assertEquals(Outcome.Declined("invalid"), sender.send(SendRequest("127.0.0.1", rx.port, files = first, sync = "../x"), null).outcome)
+    }
 }

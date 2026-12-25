@@ -53,6 +53,10 @@ class SendRequest(
     val expectedId: String? = null,
     /** Token from the receiver's QR code, if scanned. */
     val qrToken: String? = null,
+    /** Text or clipboard to send (with or without files). */
+    val text: String? = null,
+    /** Folder sync label; every file path must start with it. */
+    val sync: String? = null,
 )
 
 class Sender(private val identity: Identity, private val local: LocalInfo) {
@@ -119,8 +123,11 @@ class Sender(private val identity: Identity, private val local: LocalInfo) {
             onPeer(peer)
             listener?.onConnected(req.transferId, peer, sas)
 
-            w.msg(mapOf("t" to "offer", "id" to req.transferId,
-                "files" to req.files.map { mapOf("p" to it.rel, "s" to it.size, "m" to it.mtime) }, "dirs" to req.emptyDirs))
+            val offerMsg = linkedMapOf<String, Any?>("t" to "offer", "id" to req.transferId,
+                "files" to req.files.map { mapOf("p" to it.rel, "s" to it.size, "m" to it.mtime) }, "dirs" to req.emptyDirs)
+            req.text?.let { offerMsg["text"] = it }
+            req.sync?.let { offerMsg["sync"] = it }
+            w.msg(offerMsg)
             // While waiting for approval, a user cancel sends a cancel message.
             control.onCancel {
                 runCatching { w.msg(mapOf("t" to "cancel", "reason" to if (control.pause) "pause" else "user")) }

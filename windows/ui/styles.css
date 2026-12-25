@@ -41,6 +41,20 @@ body {
 input, button, select { font: inherit; color: inherit; }
 svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
 .hidden { display: none !important; }
+.drop-hint { margin-top: 12px; }
+.sync-row { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
+.sync-info { flex: 1; min-width: 220px; }
+.sync-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.textbox { width: 100%; min-height: 130px; resize: vertical; font: inherit; padding: 10px 12px; border-radius: 12px; border: 1px solid var(--line); background: var(--card-2); color: var(--text); outline: none; user-select: text; }
+.text-preview { background: var(--card-2); border: 1px solid var(--line); border-radius: 14px; padding: 10px 12px; max-height: 180px; overflow: auto; white-space: pre-wrap; word-break: break-word; font-size: 13.5px; user-select: text; }
+.pick-list { display: flex; flex-direction: column; gap: 8px; margin-top: 12px; }
+.pick { display: flex; align-items: center; gap: 12px; padding: 10px 12px; border-radius: 14px; border: 1px solid var(--line); background: var(--card-2); cursor: pointer; text-align: left; font: inherit; color: var(--text); }
+.pick:hover { border-color: var(--accent); }
+.pick .avatar { width: 36px; height: 36px; border-radius: 11px; display: grid; place-items: center; color: white; background: var(--grad); flex: none; }
+.pick .avatar svg { width: 20px; height: 20px; }
+.pick:disabled { opacity: .55; cursor: default; }
+.switch { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--muted); cursor: pointer; }
+.trusted-row .right { display: flex; align-items: center; gap: 10px; }
 .muted { color: var(--muted); }
 .small { font-size: 12.5px; }
 .strong { font-weight: 600; }

@@ -29,13 +29,30 @@ when Android asks. To update from an older test build, uninstall the old one fir
 4. Received files go to **Downloads/Nearbox**. Sending the same file again never overwrites:
    you get `photo (1).jpg` next to the original.
 
+**Share from anywhere.** On Android, use **Share** in any app and pick Nearbox; trusted devices
+show up right in the share menu. On Windows, right-click files or folders in Explorer and choose
+**Send with Nearbox** (on Windows 11 it's under **Show more options**).
+
+**Send text.** Tap **Text** (phone) or **Send text** (PC) to send a link, a note or whatever
+you copied. It arrives on the other device's clipboard.
+
+**Trusted devices.** When accepting, tick **Remember this device** and **Accept without asking**,
+and your own devices no longer need a tap. Switch it off or forget a device in **Settings**.
+
+**Folder sync.** Under **Folder sync**, choose a folder (for example your camera photos) and the
+device to copy it to. New files go across whenever both are nearby and Nearbox is open. Use
+**Pause** and **Resume** to stop and start it. Nothing is deleted on either side.
+
 Pause and resume from the transfer list. If the Wi-Fi drops, press **Retry** and it carries on
 from where it stopped.
 
 **Phone to phone:** two Android phones with Nearbox on the same Wi-Fi can send to each other the
-same way. This is the newest part and has had the least real-world testing.
+same way. With no Wi-Fi around, one phone taps **Connect directly → Start a hotspot here** and
+the other scans its code from **Connect directly → Scan a code**. This is the newest part and has
+had the least real-world testing.
 
 **No shared Wi-Fi?** Use **Connect directly**: the PC can start its own small Wi-Fi network
-and show a QR code for the phone to scan, or the phone can start a hotspot for the PC to join.
+and show a QR code for the phone to scan, or the phone can start a hotspot for the PC (or another
+phone) to join. Nearbox doesn't turn a hotspot on by itself; it's one tap when you need it.
 
 More tips and what to try first: [testing guide](docs/testing-guide.md).

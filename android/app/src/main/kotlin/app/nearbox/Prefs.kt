@@ -10,7 +10,18 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.update
 import java.io.File
 
-data class Trusted(val id: String, val name: String, val dev: DevType)
+/** [autoAccept]: files, text and sync from this device are accepted without asking. */
+data class Trusted(val id: String, val name: String, val dev: DevType, val autoAccept: Boolean = false)
+
+/** One folder on this phone kept copied to one trusted device. */
+data class SyncSettings(
+    val treeUri: String,
+    /** Folder name; also the folder the files land in on the other device. */
+    val label: String,
+    val deviceId: String,
+    val deviceName: String,
+    val paused: Boolean = false,
+)
 
 data class AppSettings(
     val name: String,
@@ -19,6 +30,7 @@ data class AppSettings(
     /** system | light | dark */
     val theme: String = "system",
     val trusted: List<Trusted> = emptyList(),
+    val sync: SyncSettings? = null,
 )
 
 /** A file picked for sending, remembered so a paused send can be resumed. */
@@ -40,8 +52,12 @@ data class HistoryItem(
     val items: List<PickedItem> = emptyList(),
     val addr: String? = null,
     val port: Int = 0,
+    /** Text sent or received (shortened). */
+    val text: String? = null,
+    /** Folder sync round: the folder's name. */
+    val sync: String? = null,
 ) {
-    val resumable: Boolean get() = send && items.isNotEmpty() && outcome in setOf("paused", "failed", "cancelled")
+    val resumable: Boolean get() = send && items.isNotEmpty() && sync == null && outcome in setOf("paused", "failed", "cancelled")
 }
 
 /** Settings in SharedPreferences, history in a small JSON file. */
@@ -63,7 +79,7 @@ class Prefs(private val ctx: Context) {
         val trusted = runCatching {
             (Json.parse(sp.getString("trusted", "[]") ?: "[]") as List<*>).mapNotNull {
                 val m = it as? Map<*, *> ?: return@mapNotNull null
-                Trusted(m["id"] as? String ?: return@mapNotNull null, m["name"] as? String ?: "", DevType.parse(m["dev"] as? String))
+                Trusted(m["id"] as? String ?: return@mapNotNull null, m["name"] as? String ?: "", DevType.parse(m["dev"] as? String), m["auto"] == true)
             }
         }.getOrElse { emptyList() }
         return AppSettings(
@@ -71,6 +87,10 @@ class Prefs(private val ctx: Context) {
             receiveMode = sp.getString("receiveMode", "everyone") ?: "everyone",
             theme = sp.getString("theme", "system") ?: "system",
             trusted = trusted,
+            sync = runCatching {
+                val m = Json.parseObject(sp.getString("sync", null) ?: return@runCatching null)
+                SyncSettings(m["tree"] as String, m["label"] as String, m["device"] as String, m["deviceName"] as? String ?: "", m["paused"] == true)
+            }.getOrNull(),
         )
     }
 
@@ -81,7 +101,8 @@ class Prefs(private val ctx: Context) {
             .putString("name", s.name)
             .putString("receiveMode", s.receiveMode)
             .putString("theme", s.theme)
-            .putString("trusted", Json.write(s.trusted.map { mapOf("id" to it.id, "name" to it.name, "dev" to it.dev.wire) }))
+            .putString("trusted", Json.write(s.trusted.map { mapOf("id" to it.id, "name" to it.name, "dev" to it.dev.wire, "auto" to it.autoAccept) }))
+            .putString("sync", s.sync?.let { Json.write(mapOf("tree" to it.treeUri, "label" to it.label, "device" to it.deviceId, "deviceName" to it.deviceName, "paused" to it.paused)) })
             .apply()
     }
 
@@ -110,6 +131,8 @@ class Prefs(private val ctx: Context) {
                 } ?: emptyList(),
                 addr = m["addr"] as? String,
                 port = (m["port"] as? Long ?: 0L).toInt(),
+                text = m["text"] as? String,
+                sync = m["sync"] as? String,
             )
         }
     }.getOrElse { emptyList() }
@@ -129,7 +152,7 @@ class Prefs(private val ctx: Context) {
             mapOf(
                 "id" to h.id, "send" to h.send, "peerId" to h.peerId, "peerName" to h.peerName, "peerDev" to h.peerDev.wire,
                 "files" to h.files.toLong(), "bytes" to h.bytes, "outcome" to h.outcome, "detail" to h.detail, "timeMs" to h.timeMs,
-                "names" to h.names, "addr" to h.addr, "port" to h.port.toLong(),
+                "names" to h.names, "addr" to h.addr, "port" to h.port.toLong(), "text" to h.text, "sync" to h.sync,
                 "items" to h.items.map { mapOf("uri" to it.uri, "rel" to it.rel, "size" to it.size, "mtime" to it.mtime) },
             )
         }
@@ -137,6 +160,23 @@ class Prefs(private val ctx: Context) {
             val tmp = File(historyFile.path + ".tmp")
             tmp.writeText(Json.write(list))
             tmp.renameTo(historyFile)
+        }
+    }
+
+    // ---------------- folder sync state ----------------
+
+    private val syncFile = File(ctx.filesDir, "sync.json")
+
+    /** Files already copied by folder sync, as "rel\u0000size\u0000mtime". */
+    fun loadSynced(): MutableSet<String> = runCatching {
+        (Json.parse(syncFile.readText()) as List<*>).mapNotNull { it as? String }.toMutableSet()
+    }.getOrElse { HashSet() }
+
+    fun saveSynced(set: Set<String>) {
+        runCatching {
+            val tmp = File(syncFile.path + ".tmp")
+            tmp.writeText(Json.write(set.toList()))
+            tmp.renameTo(syncFile)
         }
     }
 }

@@ -45,6 +45,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import android.content.ClipboardManager
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -99,9 +100,12 @@ import app.nearbox.MainActivity
 import app.nearbox.OfferUi
 import app.nearbox.PickedItem
 import app.nearbox.Picks
+import app.nearbox.ReceivedText
+import app.nearbox.SyncUi
 import app.nearbox.TransferUi
 import app.nearbox.core.DevType
 import app.nearbox.core.Identity
+import app.nearbox.core.Protocol
 import kotlinx.coroutines.launch
 
 private data class Pending(val items: List<PickedItem>, val dirs: List<String>)
@@ -125,8 +129,13 @@ fun NearboxScreen(activity: MainActivity, engine: Engine) {
         var preparing by remember { mutableStateOf(false) }
         var sheet by remember { mutableStateOf<String?>(null) } // settings | connect | pick
         var scanning by remember { mutableStateOf(false) }
+        val syncUi by engine.sync.collectAsStateWithLifecycle()
+        var textDraft by remember { mutableStateOf<String?>(null) } // open text sheet with this text
+        var incomingText by remember { mutableStateOf<ReceivedText?>(null) }
+        var syncTree by remember { mutableStateOf<Pair<Uri, String>?>(null) } // folder picked for sync, waiting for a device
 
         LaunchedEffect(Unit) { engine.messages.collect { snack.showSnackbar(it) } }
+        LaunchedEffect(Unit) { engine.receivedText.collect { incomingText = it } }
 
         fun deliver(p: Pending) {
             val target = devices.firstOrNull { it.id == selected } ?: devices.singleOrNull()
@@ -146,6 +155,18 @@ fun NearboxScreen(activity: MainActivity, engine: Engine) {
             }
         }
 
+        // A device picked in the share sheet's direct targets.
+        val shareTarget by activity.shareTarget
+        LaunchedEffect(shareTarget) { shareTarget?.let { selected = it; activity.shareTarget.value = null } }
+        // Text shared from other apps: open the text sheet with it.
+        val sharedText by activity.sharedText
+        LaunchedEffect(sharedText) { sharedText?.let { textDraft = it; activity.sharedText.value = null; sheet = "text" } }
+        // Files waiting for the device picked in the share sheet: send as soon as it shows up.
+        LaunchedEffect(devices, pending, selected) {
+            val p = pending ?: return@LaunchedEffect
+            val d = devices.firstOrNull { it.id == selected && it.receiving } ?: return@LaunchedEffect
+            engine.send(d, p.items, p.dirs); pending = null; if (sheet == "pick") sheet = null
+        }
         // Files shared from other apps.
         val shared by activity.shared
         LaunchedEffect(shared) {
@@ -166,6 +187,14 @@ fun NearboxScreen(activity: MainActivity, engine: Engine) {
             if (uri != null) { Picks.persist(ctx, uri); prepareAndSend(emptyList(), listOf(uri)) }
         }
         val camera = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok -> if (ok) scanning = true }
+        val pickSyncTree = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+            if (uri != null) {
+                Picks.persist(ctx, uri)
+                val name = Picks.treeName(ctx, uri)
+                syncTree = uri to name
+                sheet = "syncdevice"
+            }
+        }
 
         Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
             LazyColumn(
@@ -189,12 +218,14 @@ fun NearboxScreen(activity: MainActivity, engine: Engine) {
                         onFiles = { pickFiles.launch(arrayOf("*/*")) },
                         onMedia = { pickMedia.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)) },
                         onFolder = { pickTree.launch(null) },
+                        onText = { textDraft = ""; sheet = "text" },
                     )
                 }
                 item {
                     ReceiveCard(receiving, settings.receiveMode, bgUntil > System.currentTimeMillis(), engine.myAddresses(),
                         onBackground = { engine.setBackgroundReceive(it) })
                 }
+                item { SyncCard(settings.sync, syncUi, devices, engine, onSetup = { pickSyncTree.launch(null) }) }
                 if (transfers.isNotEmpty()) {
                     item { SectionTitle("In progress") }
                     items(transfers.values.toList(), key = { "t" + it.id }) { t -> TransferCard(t, engine) }
@@ -212,7 +243,8 @@ fun NearboxScreen(activity: MainActivity, engine: Engine) {
             SnackbarHost(snack, Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(12.dp))
         }
 
-        offers.firstOrNull()?.let { o -> OfferDialog(o) { accept, remember -> engine.respond(o.id, accept, remember) } }
+        offers.firstOrNull()?.let { o -> OfferDialog(o) { accept, remember, auto -> engine.respond(o.id, accept, remember, auto) } }
+        incomingText?.let { t -> TextReceivedDialog(t) { incomingText = null } }
 
         when (sheet) {
             "settings" -> ModalBottomSheet(onDismissRequest = { sheet = null }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
@@ -232,6 +264,17 @@ fun NearboxScreen(activity: MainActivity, engine: Engine) {
                     onMessage = { m -> scope.launch { snack.showSnackbar(m) } },
                 )
             }
+            "text" -> ModalBottomSheet(onDismissRequest = { sheet = null; textDraft = null }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+                TextSheet(textDraft ?: "", devices, selected) { d, text -> engine.sendText(d, text); selected = d.id; sheet = null; textDraft = null }
+            }
+            "syncdevice" -> ModalBottomSheet(onDismissRequest = { sheet = null; syncTree = null }) {
+                val st = syncTree
+                PickDeviceSheet(devices, 0, title = "Keep “${st?.second ?: "folder"}” copied to…",
+                    note = "New and changed files are copied whenever both devices are nearby. Nothing is deleted on either side.") { d ->
+                    if (st != null) engine.setSync(st.first, st.second, d)
+                    syncTree = null; sheet = null
+                }
+            }
             "pick" -> ModalBottomSheet(onDismissRequest = { sheet = null; pending = null }) {
                 PickDeviceSheet(devices, pending?.items?.size ?: 0) { d ->
                     pending?.let { p -> engine.send(d, p.items, p.dirs) }
@@ -247,9 +290,13 @@ private fun handleLink(activity: MainActivity, engine: Engine, text: String, msg
     val link = Direct.parse(text) ?: run { msg("That isn't a Nearbox code."); return }
     if (link.ssid != null && link.password != null) {
         msg("Joining ${link.ssid}… Android will ask you to allow it.")
-        Direct.joinWifi(activity, link.ssid, link.password) { ok ->
-            if (ok) { engine.restartNetworking(); engine.addManual(link); msg("Connected to your PC's network.") }
-            else msg("Couldn't join ${link.ssid}. Try the phone hotspot instead.")
+        Direct.joinWifiGateway(activity, link.ssid, link.password) { ok, gateway ->
+            val host = link.host.ifEmpty { gateway ?: "" }
+            if (ok && host.isNotEmpty()) {
+                engine.restartNetworking(); engine.addManual(link.copy(host = host))
+                msg(if (link.dev == DevType.ANDROID) "Connected to ${link.name ?: "the other phone"}'s hotspot." else "Connected to your PC's network.")
+            } else if (ok) { engine.restartNetworking(); msg("Joined ${link.ssid}. Looking for the other device…") }
+            else msg("Couldn't join ${link.ssid}. Try again, or use the other device's hotspot.")
         }
     } else {
         engine.addManual(link)
@@ -334,8 +381,8 @@ private fun DeviceRow(devices: List<Device>, selected: String?, onClick: (Device
             Radar()
             Spacer(Modifier.width(14.dp))
             Column {
-                Text("Looking for your PC…", style = MaterialTheme.typography.titleMedium)
-                Text("Open Nearbox on your PC. Both need to be on the same Wi-Fi, or use Connect directly.",
+                Text("Looking for devices…", style = MaterialTheme.typography.titleMedium)
+                Text("Open Nearbox on your PC or another phone. Both need to be on the same Wi-Fi, or use Connect directly.",
                     style = MaterialTheme.typography.bodySmall, color = LocalExtra.current.muted)
             }
         }
@@ -388,12 +435,12 @@ private fun DeviceCard(d: Device, selected: Boolean, onClick: () -> Unit) {
 }
 
 @Composable
-private fun SendCard(target: Device?, preparing: Boolean, onFiles: () -> Unit, onMedia: () -> Unit, onFolder: () -> Unit) {
+private fun SendCard(target: Device?, preparing: Boolean, onFiles: () -> Unit, onMedia: () -> Unit, onFolder: () -> Unit, onText: () -> Unit) {
     Surface(shape = RoundedCornerShape(24.dp), color = Color.Transparent, modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.background(BrandGradient).padding(20.dp)) {
             Text(if (target != null) "Send to ${target.name}" else "Send files", color = Color.White, style = MaterialTheme.typography.titleLarge)
             Text(
-                if (preparing) "Getting your files ready…" else "Photos, videos, documents, APKs, whole folders. Straight to the other device, no internet.",
+                if (preparing) "Getting your files ready…" else "Photos, videos, documents, folders, or a copied link. Straight to the other device, no internet.",
                 color = Color.White.copy(alpha = 0.85f), style = MaterialTheme.typography.bodySmall,
             )
             Spacer(Modifier.height(16.dp))
@@ -401,6 +448,7 @@ private fun SendCard(target: Device?, preparing: Boolean, onFiles: () -> Unit, o
                 SendButton(Glyphs.Photo, "Photos", Modifier.weight(1f), onMedia)
                 SendButton(Glyphs.File, "Files", Modifier.weight(1f), onFiles)
                 SendButton(Glyphs.Folder, "Folder", Modifier.weight(1f), onFolder)
+                SendButton(Glyphs.File, "Text", Modifier.weight(1f), onText)
             }
         }
     }
@@ -429,7 +477,7 @@ private fun ReceiveCard(receiving: Boolean, mode: String, background: Boolean, a
                         style = MaterialTheme.typography.titleMedium,
                     )
                     Text(
-                        if (mode == "off") "Turn it on in Settings." else "While Nearbox is open, your PC can send you files. You approve each one.",
+                        if (mode == "off") "Turn it on in Settings." else "While Nearbox is open, nearby devices can send you files. You approve each one, unless you let a trusted device in without asking.",
                         style = MaterialTheme.typography.bodySmall, color = LocalExtra.current.muted,
                     )
                 }
@@ -469,13 +517,17 @@ private fun TransferCard(t: TransferUi, engine: Engine) {
                             when (t.status) {
                                 "connecting" -> "Connecting to ${t.peerName}…"
                                 "waiting" -> "Waiting for ${t.peerName}"
-                                else -> (if (t.send) "Sending to " else "Receiving from ") + t.peerName
+                                else -> when (t.kind) {
+                                    "sync" -> (if (t.send) "Syncing to " else "Sync from ") + t.peerName
+                                    "text" -> (if (t.send) "Sending text to " else "Text from ") + t.peerName
+                                    else -> (if (t.send) "Sending to " else "Receiving from ") + t.peerName
+                                }
                             },
                             style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis,
                         )
                         Text(
                             when (t.status) {
-                                "waiting" -> "Check the code ${Format.code(t.sas)} matches the PC"
+                                "waiting" -> "Check the code ${Format.code(t.sas)} matches the other screen"
                                 "connecting" -> "${t.filesTotal} file${if (t.filesTotal == 1) "" else "s"} · ${Format.bytes(t.bytesTotal)}"
                                 else -> listOf(t.currentFile.substringAfterLast('/'), Format.speed(t.speedBps), Format.eta(t.bytesTotal - t.bytesDone, t.speedBps)).filter { it.isNotEmpty() }.joinToString(" · ")
                             },
@@ -520,14 +572,19 @@ private fun HistoryRow(h: HistoryItem, engine: Engine) {
         }
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
-            val what = if (h.names.isNotEmpty()) h.names.take(2).joinToString(", ") { it.substringAfterLast('/') } + if (h.files > 2) " +${h.files - 2}" else ""
-            else "${h.files} file${if (h.files == 1) "" else "s"}"
+            val what = when {
+                h.text != null -> "“" + h.text.take(80).replace('\n', ' ') + (if (h.text.length > 80) "…" else "") + "”"
+                h.sync != null -> "Folder sync: ${h.sync} (${h.files} file${if (h.files == 1) "" else "s"})"
+                h.names.isNotEmpty() -> h.names.take(2).joinToString(", ") { it.substringAfterLast('/') } + if (h.files > 2) " +${h.files - 2}" else ""
+                else -> "${h.files} file${if (h.files == 1) "" else "s"}"
+            }
             Text(what, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text("${if (h.send) "To" else "From"} ${h.peerName} · ${Format.bytes(h.bytes)} · ${Format.ago(h.timeMs)}",
+            Text("${if (h.send) "To" else "From"} ${h.peerName}${if (h.text != null) "" else " · " + Format.bytes(h.bytes)} · ${Format.ago(h.timeMs)}",
                 style = MaterialTheme.typography.bodySmall, color = ex.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         Spacer(Modifier.width(8.dp))
         when {
+            h.text != null && h.outcome == "completed" -> TextButton(onClick = { engine.copyToClipboard(h.text); engine.messages.tryEmit("Copied") }) { Text("Copy") }
             h.resumable -> TextButton(onClick = { engine.resume(h) }) { Text(if (h.outcome == "paused") "Resume" else "Retry") }
             !h.send && h.outcome == "completed" -> TextButton(onClick = {
                 runCatching { ctx.startActivity(Intent(DownloadManager.ACTION_VIEW_DOWNLOADS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
@@ -539,8 +596,10 @@ private fun HistoryRow(h: HistoryItem, engine: Engine) {
 }
 
 @Composable
-private fun OfferDialog(o: OfferUi, onAnswer: (Boolean, Boolean) -> Unit) {
+private fun OfferDialog(o: OfferUi, onAnswer: (Boolean, Boolean, Boolean) -> Unit) {
     var remember by remember(o.id) { mutableStateOf(false) }
+    var auto by remember(o.id) { mutableStateOf(!o.trusted) }
+    val isText = o.text != null && o.files == 0
     val ex = LocalExtra.current
     AlertDialog(
         onDismissRequest = {},
@@ -550,13 +609,21 @@ private fun OfferDialog(o: OfferUi, onAnswer: (Boolean, Boolean) -> Unit) {
                 Icon(if (o.peer.dev == DevType.PC) Glyphs.Pc else Glyphs.Phone, null, tint = Color.White)
             }
         },
-        title = { Text("${o.peer.name} wants to send you ${o.files} file${if (o.files == 1) "" else "s"}", style = MaterialTheme.typography.titleLarge) },
+        title = {
+            Text(when {
+                isText -> "${o.peer.name} wants to send you text"
+                o.sync != null -> "${o.peer.name} wants to sync ${o.files} new file${if (o.files == 1) "" else "s"} from “${o.sync}”"
+                else -> "${o.peer.name} wants to send you ${o.files} file${if (o.files == 1) "" else "s"}"
+            }, style = MaterialTheme.typography.titleLarge)
+        },
         text = {
             Column {
-                Text(Format.bytes(o.bytes) + (if (o.haveBytes > 0) " · ${Format.bytes(o.haveBytes)} already here, will resume" else "") +
+                Text((if (isText) "${o.textLen} characters, copied to your clipboard when you accept" else Format.bytes(o.bytes) +
+                    (if (o.haveBytes > 0) " · ${Format.bytes(o.haveBytes)} already here, will resume" else "")) +
                     " · device ${Identity.shortId(o.peer.id)}", color = ex.muted, style = MaterialTheme.typography.bodySmall)
                 Spacer(Modifier.height(10.dp))
                 Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(ex.card2).padding(10.dp)) {
+                    if (isText) Text(o.text ?: "", style = MaterialTheme.typography.bodyMedium, maxLines = 8, overflow = TextOverflow.Ellipsis)
                     o.sample.forEach { Text(it, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis) }
                     if (o.files > o.sample.size) Text("and ${o.files - o.sample.size} more…", style = MaterialTheme.typography.bodySmall, color = ex.muted)
                 }
@@ -579,20 +646,25 @@ private fun OfferDialog(o: OfferUi, onAnswer: (Boolean, Boolean) -> Unit) {
                     Checkbox(checked = remember, onCheckedChange = { remember = it })
                     Text("Remember this device", style = MaterialTheme.typography.bodyMedium)
                 }
+                if (o.trusted || remember) Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.clickable { auto = !auto }) {
+                    Checkbox(checked = auto, onCheckedChange = { auto = it })
+                    Text("Accept from ${o.peer.name} without asking from now on", style = MaterialTheme.typography.bodyMedium)
+                }
             }
         },
-        confirmButton = { Button(onClick = { onAnswer(true, remember) }) { Text("Accept") } },
-        dismissButton = { OutlinedButton(onClick = { onAnswer(false, false) }) { Text("Decline") } },
+        confirmButton = { Button(onClick = { onAnswer(true, remember, auto && (o.trusted || remember)) }) { Text("Accept") } },
+        dismissButton = { OutlinedButton(onClick = { onAnswer(false, false, false) }) { Text("Decline") } },
     )
 }
 
 @Composable
-private fun PickDeviceSheet(devices: List<Device>, count: Int, onPick: (Device) -> Unit) {
+private fun PickDeviceSheet(devices: List<Device>, count: Int, title: String? = null, note: String? = null, onPick: (Device) -> Unit) {
     Column(Modifier.padding(start = 20.dp, end = 20.dp, bottom = 32.dp)) {
-        Text("Send $count file${if (count == 1) "" else "s"} to…", style = MaterialTheme.typography.titleLarge)
+        Text(title ?: "Send $count file${if (count == 1) "" else "s"} to…", style = MaterialTheme.typography.titleLarge)
+        if (note != null) Text(note, style = MaterialTheme.typography.bodySmall, color = LocalExtra.current.muted)
         Spacer(Modifier.height(14.dp))
         if (devices.isEmpty()) Row(verticalAlignment = Alignment.CenterVertically) {
-            Radar(); Spacer(Modifier.width(12.dp)); Text("Looking for devices… Open Nearbox on your PC.", color = LocalExtra.current.muted)
+            Radar(); Spacer(Modifier.width(12.dp)); Text("Looking for devices… Open Nearbox on the other device.", color = LocalExtra.current.muted)
         }
         devices.forEach { d ->
             Row(
@@ -632,9 +704,14 @@ private fun SettingsSheet(engine: Engine) {
         Spacer(Modifier.height(18.dp))
         Text("Trusted devices", style = MaterialTheme.typography.labelLarge)
         if (s.trusted.isEmpty()) Text("None yet. Tick “Remember this device” when you accept files.", style = MaterialTheme.typography.bodySmall, color = LocalExtra.current.muted)
+        else Text("Trusted devices show up in Android's share menu. Switch one on to accept from it without asking.", style = MaterialTheme.typography.bodySmall, color = LocalExtra.current.muted)
         s.trusted.forEach { t ->
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(t.name, Modifier.weight(1f))
+                Column(Modifier.weight(1f)) {
+                    Text(t.name)
+                    Text(if (t.autoAccept) "Accepts without asking" else "Asks each time", style = MaterialTheme.typography.bodySmall, color = LocalExtra.current.muted)
+                }
+                Switch(checked = t.autoAccept, onCheckedChange = { engine.setAutoAccept(t.id, it) })
                 TextButton(onClick = { engine.forget(t.id) }) { Text("Forget") }
             }
         }
@@ -667,6 +744,8 @@ private fun ConnectSheet(
     var hotspot by remember { mutableStateOf<Direct.PhoneHotspot?>(null) }
     var starting by remember { mutableStateOf(false) }
     var address by remember { mutableStateOf("") }
+    var showMine by remember { mutableStateOf(false) }
+    var forPc by remember { mutableStateOf(false) }
     val perms = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { res ->
         if (res.values.all { it }) {
             starting = true
@@ -688,36 +767,64 @@ private fun ConnectSheet(
                 Box(Modifier.align(Alignment.Center).size(220.dp).border(3.dp, Color.White.copy(alpha = 0.85f), RoundedCornerShape(24.dp)))
             }
             Spacer(Modifier.height(8.dp))
-            Text("Point at the code in Nearbox on your PC.", style = MaterialTheme.typography.bodySmall, color = LocalExtra.current.muted)
+            Text("Point at the code in Nearbox on the other device.", style = MaterialTheme.typography.bodySmall, color = LocalExtra.current.muted)
             return@Column
         }
-        Option(Glyphs.Qr, "Scan the PC's code", "Your PC shows a code under Receive (and under Connect directly when it makes its own network).", "Scan", onScan)
+        Option(Glyphs.Qr, "Scan a code", "Scan the code on your PC (under Receive), or the hotspot code on another phone. Nearbox joins its network by itself.", "Scan", onScan)
+        Spacer(Modifier.height(10.dp))
+        if (!showMine) Option(Glyphs.Phone, "Show this phone's code", "For another phone on the same Wi-Fi that can't find this one.", "Show") { showMine = true }
+        else {
+            val ip = engine.myAddresses().firstOrNull()
+            val link = Direct.phoneLink(ip, Protocol.TCP_PORT, engine.identity.deviceId, engine.local.name, engine.local.qrToken)
+            Card {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Image(Direct.qrBitmap(link).asImageBitmap(), "This phone's code", Modifier.size(140.dp).clip(RoundedCornerShape(12.dp)))
+                    Spacer(Modifier.width(14.dp))
+                    Column {
+                        Text("Scan with Nearbox on the other phone", style = MaterialTheme.typography.titleMedium)
+                        Text(ip ?: "No network yet", style = MaterialTheme.typography.bodySmall, color = LocalExtra.current.muted, fontFamily = FontFamily.Monospace)
+                        TextButton(onClick = { showMine = false }) { Text("Hide") }
+                    }
+                }
+            }
+        }
         Spacer(Modifier.height(10.dp))
         val h = hotspot
         if (h == null) {
-            Option(Glyphs.Wifi, "Phone hotspot", "Your phone makes a private network. Join it from your PC's Wi-Fi menu; Nearbox finds the PC by itself.",
+            Option(Glyphs.Wifi, "Start a hotspot here", "No Wi-Fi around? This phone makes a private network. Another phone scans its code; a PC joins it from its Wi-Fi menu.",
                 if (starting) "Starting…" else "Start") {
                 val p = if (Build.VERSION.SDK_INT >= 33) arrayOf(Manifest.permission.NEARBY_WIFI_DEVICES) else arrayOf(Manifest.permission.ACCESS_FINE_LOCATION)
                 perms.launch(p)
             }
         } else {
+            var hostIp by remember(h) { mutableStateOf<String?>(null) }
+            LaunchedEffect(h) {
+                // The hotspot's address appears a moment after it starts.
+                repeat(10) { if (hostIp == null) { hostIp = Direct.hotspotIp(null); if (hostIp == null) kotlinx.coroutines.delay(500) } }
+            }
+            val phoneCode = Direct.phoneLink(hostIp, Protocol.TCP_PORT, engine.identity.deviceId, engine.local.name, engine.local.qrToken, h)
             Card {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Image(Direct.qrBitmap(h.wifiQr).asImageBitmap(), "Wi-Fi code", Modifier.size(140.dp).clip(RoundedCornerShape(12.dp)))
+                    Image(Direct.qrBitmap(if (forPc) h.wifiQr else phoneCode).asImageBitmap(), if (forPc) "Wi-Fi code" else "Nearbox code",
+                        Modifier.size(140.dp).clip(RoundedCornerShape(12.dp)))
                     Spacer(Modifier.width(14.dp))
                     Column {
-                        Text("On your PC, join:", style = MaterialTheme.typography.bodySmall, color = LocalExtra.current.muted)
+                        Text(if (forPc) "For a PC: scan with the Camera app, or join from its Wi-Fi menu:" else "Another phone: scan this in Nearbox. A PC joins:",
+                            style = MaterialTheme.typography.bodySmall, color = LocalExtra.current.muted)
                         Text(h.ssid, style = MaterialTheme.typography.titleMedium, fontFamily = FontFamily.Monospace)
                         Spacer(Modifier.height(6.dp))
                         Text("Password", style = MaterialTheme.typography.bodySmall, color = LocalExtra.current.muted)
                         Text(h.password, style = MaterialTheme.typography.titleMedium, fontFamily = FontFamily.Monospace)
-                        TextButton(onClick = { h.stop(); hotspot = null; engine.restartNetworking() }) { Text("Stop hotspot") }
+                        Row {
+                            TextButton(onClick = { forPc = !forPc }) { Text(if (forPc) "Code for a phone" else "Code for a PC") }
+                            TextButton(onClick = { h.stop(); hotspot = null; engine.restartNetworking() }) { Text("Stop") }
+                        }
                     }
                 }
             }
         }
         Spacer(Modifier.height(16.dp))
-        Text("Or type the PC's address", style = MaterialTheme.typography.labelLarge)
+        Text("Or type the other device's address", style = MaterialTheme.typography.labelLarge)
         Row(verticalAlignment = Alignment.CenterVertically) {
             OutlinedTextField(address, { address = it.trim() }, placeholder = { Text("192.168.1.23") }, singleLine = true,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri), modifier = Modifier.weight(1f))
@@ -727,7 +834,7 @@ private fun ConnectSheet(
                 if (l == null) onMessage("Type an address like 192.168.1.23") else { engine.addManual(l); onMessage("Looking for ${l.host}…") }
             }, colors = ButtonDefaults.buttonColors()) { Text("Add") }
         }
-        Text("Your PC shows its address in Nearbox → Settings.", style = MaterialTheme.typography.bodySmall, color = LocalExtra.current.muted)
+        Text("A PC shows its address in Nearbox → Settings; a phone shows it under Receive.", style = MaterialTheme.typography.bodySmall, color = LocalExtra.current.muted)
     }
 }
 
@@ -745,6 +852,114 @@ private fun Option(icon: ImageVector, title: String, text: String, action: Strin
             }
             Spacer(Modifier.width(8.dp))
             Button(onClick = onClick, contentPadding = PaddingValues(horizontal = 14.dp)) { Text(action) }
+        }
+    }
+}
+
+@Composable
+private fun TextSheet(initial: String, devices: List<Device>, selected: String?, onSend: (Device, String) -> Unit) {
+    val ctx = LocalContext.current
+    var text by remember { mutableStateOf(initial) }
+    var target by remember { mutableStateOf(devices.firstOrNull { it.id == selected } ?: devices.singleOrNull()) }
+    LaunchedEffect(Unit) {
+        // Fill in what was copied, if nothing was shared in. Reading the clipboard works while Nearbox is on screen.
+        if (text.isEmpty()) {
+            text = runCatching { ctx.getSystemService(ClipboardManager::class.java).primaryClip?.getItemAt(0)?.coerceToText(ctx)?.toString() }.getOrNull().orEmpty()
+        }
+    }
+    Column(Modifier.padding(start = 20.dp, end = 20.dp, bottom = 32.dp)) {
+        Text("Send text", style = MaterialTheme.typography.titleLarge)
+        Text("It lands on the other device's clipboard.", style = MaterialTheme.typography.bodySmall, color = LocalExtra.current.muted)
+        Spacer(Modifier.height(12.dp))
+        OutlinedTextField(text, { text = it }, placeholder = { Text("A link, a note, a code…") }, minLines = 4, maxLines = 10, modifier = Modifier.fillMaxWidth())
+        Spacer(Modifier.height(12.dp))
+        if (devices.isEmpty()) Text("Looking for devices…", color = LocalExtra.current.muted)
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            items(devices, key = { it.id }) { d ->
+                val on = d.id == target?.id
+                Text(d.name, maxLines = 1, color = if (on) Color.White else MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.clip(RoundedCornerShape(99.dp)).background(if (on) MaterialTheme.colorScheme.primary else LocalExtra.current.card2)
+                        .clickable { target = d }.padding(horizontal = 14.dp, vertical = 8.dp))
+            }
+        }
+        Spacer(Modifier.height(12.dp))
+        Button(onClick = { target?.let { onSend(it, text) } }, enabled = target != null && text.isNotBlank(), modifier = Modifier.fillMaxWidth()) {
+            Text(target?.let { "Send to ${it.name}" } ?: "Pick a device")
+        }
+    }
+}
+
+@Composable
+private fun TextReceivedDialog(t: ReceivedText, onClose: () -> Unit) {
+    val ctx = LocalContext.current
+    val link = Regex("https?://[^\\s\"<>]+").find(t.text)?.value
+    AlertDialog(
+        onDismissRequest = onClose,
+        shape = RoundedCornerShape(26.dp),
+        title = { Text("Text from ${t.from}", style = MaterialTheme.typography.titleLarge) },
+        text = {
+            Column {
+                Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(LocalExtra.current.card2).padding(12.dp)) {
+                    Text(t.text, style = MaterialTheme.typography.bodyMedium, maxLines = 12, overflow = TextOverflow.Ellipsis)
+                }
+                Spacer(Modifier.height(8.dp))
+                Text(if (t.copied) "Copied to your clipboard." else "Tap Copy to put it on your clipboard.", style = MaterialTheme.typography.bodySmall, color = LocalExtra.current.muted)
+            }
+        },
+        confirmButton = {
+            if (link != null) Button(onClick = {
+                runCatching { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(link)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+                onClose()
+            }) { Text("Open link") }
+            else Button(onClick = onClose) { Text("Done") }
+        },
+        dismissButton = {
+            OutlinedButton(onClick = {
+                runCatching { ctx.getSystemService(ClipboardManager::class.java).setPrimaryClip(android.content.ClipData.newPlainText("Nearbox", t.text)) }
+                onClose()
+            }) { Text("Copy") }
+        },
+    )
+}
+
+@Composable
+private fun SyncCard(cfg: app.nearbox.SyncSettings?, st: SyncUi, devices: List<Device>, engine: Engine, onSetup: () -> Unit) {
+    val ex = LocalExtra.current
+    Card {
+        Column {
+            Text("FOLDER SYNC", style = MaterialTheme.typography.labelMedium, color = ex.muted)
+            Spacer(Modifier.height(8.dp))
+            if (cfg == null) {
+                Text("Keep a folder copied to your PC", style = MaterialTheme.typography.titleMedium)
+                Text("For example your camera photos. New files are copied whenever both devices are nearby. Nothing is deleted on either side.",
+                    style = MaterialTheme.typography.bodySmall, color = ex.muted)
+                Spacer(Modifier.height(10.dp))
+                Button(onClick = onSetup) { Text("Choose a folder") }
+                return@Column
+            }
+            val online = devices.any { it.id == cfg.deviceId && it.receiving }
+            Text("${cfg.label} → ${cfg.deviceName}", style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(
+                when {
+                    cfg.paused -> "Paused"
+                    st.running -> "Copying new files…"
+                    st.error != null -> st.error
+                    !online -> "Waiting for ${cfg.deviceName} to be nearby"
+                    st.lastMs > 0 -> "Up to date · checked ${Format.ago(st.lastMs)}"
+                    else -> "Checking…"
+                } + " · ${st.synced} copied so far",
+                style = MaterialTheme.typography.bodySmall, color = ex.muted,
+            )
+            Spacer(Modifier.height(6.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (cfg.paused) Button(onClick = { engine.pauseSync(false) }) { Text("Resume") }
+                else OutlinedButton(onClick = { engine.pauseSync(true) }) { Text("Pause") }
+                Spacer(Modifier.width(8.dp))
+                if (!cfg.paused) TextButton(onClick = { engine.syncNow() }) { Text("Sync now") }
+                Spacer(Modifier.weight(1f))
+                TextButton(onClick = { engine.stopSync() }) { Text("Stop", color = Bad) }
+            }
+            if (!cfg.paused) Text("Syncs while Nearbox is open or receiving in the background.", style = MaterialTheme.typography.bodySmall, color = ex.muted)
         }
     }
 }

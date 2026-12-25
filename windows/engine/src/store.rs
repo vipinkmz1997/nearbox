@@ -72,7 +72,8 @@ impl FsStore {
     }
 
     /// `files` are already-sanitised (path, size, mtime) triples in offer order.
-    pub fn session(&self, sender_id: &str, transfer_id: &str, files: &[(String, u64, u64)], dirs: &[String]) -> io::Result<Session> {
+    pub fn session(&self, sender_id: &str, transfer_id: &str, files: &[(String, u64, u64)], dirs: &[String], merge: bool) -> io::Result<Session> {
+        // merge: folder sync, so the top folder is reused instead of getting a new name.
         let tid: String = transfer_id.chars().filter(|c| c.is_ascii_hexdigit()).take(32).collect();
         let state_path = self.staging.join(format!("{}-{}.json", &sender_id[..16.min(sender_id.len())], tid));
         let mut state: State = std::fs::read(&state_path)
@@ -91,6 +92,10 @@ impl FsStore {
         let mut chosen: HashSet<String> = state.top.values().cloned().collect();
         for t in tops {
             if state.top.contains_key(&t) {
+                continue;
+            }
+            if merge {
+                state.top.insert(t.clone(), t);
                 continue;
             }
             let name = unique_name(&t, |n| exists(&self.root.join(n)) || chosen.contains(n));

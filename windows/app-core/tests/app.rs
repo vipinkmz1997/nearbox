@@ -114,3 +114,99 @@ async fn receiving_off_and_manual_address() {
     a.add_manual(&link).unwrap();
     assert!(a.snapshot()["devices"].as_array().unwrap().iter().any(|d| d["id"] == b.identity.device_id.as_str()));
 }
+
+#[derive(Default)]
+struct ClipUi(Mutex<Vec<String>>);
+
+impl Ui for ClipUi {
+    fn emit(&self, _event: &str, _payload: Value) {}
+    fn set_clipboard(&self, text: &str) -> bool {
+        self.0.lock().unwrap().push(text.to_string());
+        true
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn text_auto_accept_and_folder_sync() {
+    let (a, _ui_a, ta) = app("Gamma PC", 0, 54230).await;
+    let tb = tempfile::tempdir().unwrap();
+    let clip = Arc::new(ClipUi::default());
+    let mut o = Options::new(tb.path().join("data"), tb.path().join("Nearbox"), "Delta PC".into());
+    o.tcp_port = 0;
+    o.udp_port = 54230;
+    let b = App::start(o, clip.clone()).await.unwrap();
+    let b_id = b.identity.device_id.clone();
+    let a_id = a.identity.device_id.clone();
+    assert!(wait_for(|| a.snapshot()["devices"].as_array().unwrap().iter().any(|d| d["id"] == b_id.as_str()), 8).await);
+    assert!(wait_for(|| b.snapshot()["devices"].as_array().unwrap().iter().any(|d| d["id"] == a_id.as_str()), 8).await);
+
+    // Text: Delta is asked, sees the text, accepts and remembers Gamma with auto-accept.
+    let tid = a.send_text(Some(b_id.clone()), None, "see you at 6 ✓".into()).unwrap();
+    assert!(wait_for(|| !b.snapshot()["offers"].as_array().unwrap().is_empty(), 10).await);
+    let offer = b.snapshot()["offers"][0].clone();
+    assert_eq!(offer["text"], "see you at 6 ✓");
+    assert_eq!(offer["files"], 0);
+    b.respond_with(&tid, true, true, true);
+    assert!(wait_for(|| clip.0.lock().unwrap().len() == 1, 10).await, "text never reached the clipboard");
+    assert_eq!(clip.0.lock().unwrap()[0], "see you at 6 ✓");
+    assert!(b.settings().trusted[0].auto_accept);
+    assert!(wait_for(|| a.snapshot()["history"].as_array().unwrap().iter().any(|h| h["id"] == tid.as_str() && h["outcome"] == "completed"), 10).await);
+    assert_eq!(a.snapshot()["history"][0]["text"], "see you at 6 ✓");
+
+    // Auto-accept: the next text needs no answer.
+    let tid2 = a.send_text(Some(b_id.clone()), None, "second".into()).unwrap();
+    assert!(wait_for(|| clip.0.lock().unwrap().len() == 2, 10).await, "auto-accept didn't happen");
+    assert!(wait_for(|| a.snapshot()["history"].as_array().unwrap().iter().any(|h| h["id"] == tid2.as_str() && h["outcome"] == "completed"), 10).await);
+
+    // Turning auto-accept off makes Delta ask again.
+    b.set_auto_accept(&a_id, false);
+    let tid3 = a.send_text(Some(b_id.clone()), None, "third".into()).unwrap();
+    assert!(wait_for(|| !b.snapshot()["offers"].as_array().unwrap().is_empty(), 10).await);
+    b.respond(&tid3, false, false);
+    assert!(wait_for(|| a.snapshot()["history"].as_array().unwrap().iter().any(|h| h["id"] == tid3.as_str() && h["outcome"] == "declined"), 10).await);
+    b.set_auto_accept(&a_id, true);
+
+    // Folder sync: Gamma must trust Delta first.
+    let cam = ta.path().join("Camera");
+    std::fs::create_dir_all(cam.join("2024")).unwrap();
+    std::fs::write(cam.join("one.jpg"), vec![1u8; 30_000]).unwrap();
+    std::fs::write(cam.join("2024/two.jpg"), vec![2u8; 40_000]).unwrap();
+    assert!(a.set_sync(cam.clone(), &b_id).is_err());
+    a.trust(&b_id, false).unwrap();
+    a.set_sync(cam.clone(), &b_id).unwrap();
+    let inbox = tb.path().join("Nearbox/Camera");
+    assert!(wait_for(|| inbox.join("2024/two.jpg").exists() && inbox.join("one.jpg").exists(), 20).await, "first sync didn't arrive");
+    assert!(wait_for(|| a.snapshot()["sync"]["status"]["synced"] == 2 && a.snapshot()["sync"]["status"]["running"].is_null(), 10).await, "{}", a.snapshot()["sync"]);
+
+    // Paused: a new photo stays put.
+    a.pause_sync(true);
+    std::fs::write(cam.join("three.jpg"), vec![3u8; 50_000]).unwrap();
+    a.sync_now();
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert!(!inbox.join("three.jpg").exists());
+    assert_eq!(a.snapshot()["sync"]["paused"], true);
+
+    // Resumed: only the new photo is sent, into the same folder (no "Camera (1)").
+    a.pause_sync(false);
+    assert!(wait_for(|| inbox.join("three.jpg").exists(), 20).await, "sync didn't resume");
+    assert!(wait_for(|| a.snapshot()["sync"]["status"]["synced"] == 3, 10).await);
+    assert_eq!(a.snapshot()["sync"]["status"]["last_files"], 1);
+    assert!(!tb.path().join("Nearbox/Camera (1)").exists());
+    assert_eq!(std::fs::read(inbox.join("three.jpg")).unwrap().len(), 50_000);
+
+    // Stopping sync leaves the copies in place.
+    a.stop_sync();
+    assert!(a.snapshot()["sync"].is_null());
+    assert!(inbox.join("one.jpg").exists());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn explorer_share_queue() {
+    let (a, _ui, t) = app("Share PC", 0, 54240).await;
+    std::fs::write(t.path().join("x.txt"), b"x").unwrap();
+    a.queue_share(vec![t.path().join("x.txt"), t.path().join("missing.txt")]);
+    a.queue_share(vec![t.path().join("x.txt")]);
+    assert_eq!(a.snapshot()["share"].as_array().unwrap().len(), 1);
+    assert_eq!(a.send_share(None).unwrap(), None);
+    assert!(a.snapshot()["share"].as_array().unwrap().is_empty());
+}

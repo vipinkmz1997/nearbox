@@ -170,8 +170,8 @@ async fn pair(ctx: &Ctx, rd: &mut Rd, wr: &mut Wr, peer_id: &str, addr: SocketAd
 
 async fn session(ctx: &Ctx, rd: &mut Rd, wr: &mut Wr, peer_id: &str, addr: SocketAddr, pending_key: &mut Option<String>) -> Result<()> {
     let pairing = pair(ctx, rd, wr, peer_id, addr).await?;
-    let (transfer_id, wire_files, wire_dirs) = match read_msg(rd, MSG_SECS, "offer").await? {
-        Msg::Offer { id, files, dirs } => (id, files, dirs),
+    let (transfer_id, wire_files, wire_dirs, text, sync) = match read_msg(rd, MSG_SECS, "offer").await? {
+        Msg::Offer { id, files, dirs, text, sync } => (id, files, dirs, text, sync),
         m => return proto(format!("expected offer, got {}", m.name())),
     };
     let decline = |reason: &str| Msg::Decline { reason: reason.to_string() };
@@ -179,13 +179,29 @@ async fn session(ctx: &Ctx, rd: &mut Rd, wr: &mut Wr, peer_id: &str, addr: Socke
     // Validate.
     let mut files = Vec::with_capacity(wire_files.len());
     let mut dirs = Vec::new();
-    let mut valid = !wire_files.is_empty() || !wire_dirs.is_empty();
+    let mut valid = !wire_files.is_empty() || !wire_dirs.is_empty() || text.as_deref().is_some_and(|t| !t.is_empty());
+    valid &= text.as_ref().map_or(true, |t| t.len() <= crate::MAX_TEXT);
+    // A sync label is one safe folder name; every file must sit inside it.
+    let sync = match sync {
+        Some(label) => match sanitize(&label) {
+            Some(l) if !l.contains('/') => Some(l),
+            _ => {
+                valid = false;
+                None
+            }
+        },
+        None => None,
+    };
     valid &= wire_files.len() <= MAX_FILES && wire_dirs.len() <= MAX_DIRS;
     valid &= transfer_id.len() == 32 && transfer_id.chars().all(|c| c.is_ascii_hexdigit());
     if valid {
         for f in &wire_files {
             match sanitize(&f.p) {
-                Some(p) => files.push((p, f.s, f.m)),
+                Some(p) if sync.as_ref().map_or(true, |l| p.starts_with(&format!("{l}/"))) => files.push((p, f.s, f.m)),
+                Some(_) => {
+                    valid = false;
+                    break;
+                }
                 None => {
                     valid = false;
                     break;
@@ -212,6 +228,7 @@ async fn session(ctx: &Ctx, rd: &mut Rd, wr: &mut Wr, peer_id: &str, addr: Socke
         bytes_total: total,
         bytes_transferred: 0,
         elapsed_ms: 0,
+        text: None,
     };
     if !valid {
         write_msg(wr, &decline("invalid")).await?;
@@ -233,8 +250,9 @@ async fn session(ctx: &Ctx, rd: &mut Rd, wr: &mut Wr, peer_id: &str, addr: Socke
     let dirs2 = dirs.clone();
     let sender = peer_id.to_string();
     let tid = transfer_id.clone();
+    let merge = sync.is_some();
     let (session, existing) = tokio::task::spawn_blocking(move || -> std::io::Result<_> {
-        let s = store.session(&sender, &tid, &files2, &dirs2)?;
+        let s = store.session(&sender, &tid, &files2, &dirs2, merge)?;
         let ex = (0..s.len()).map(|i| s.existing(i).unwrap_or(Existing::None)).collect::<Vec<_>>();
         Ok((s, ex))
     })
@@ -272,6 +290,8 @@ async fn session(ctx: &Ctx, rd: &mut Rd, wr: &mut Wr, peer_id: &str, addr: Socke
         empty_dirs: dirs.len(),
         total_bytes: total,
         already_have_bytes: have_total,
+        text: text.clone(),
+        sync: sync.clone(),
         responder: resp_tx,
     }));
     let decision = tokio::select! {
@@ -353,6 +373,7 @@ async fn session(ctx: &Ctx, rd: &mut Rd, wr: &mut Wr, peer_id: &str, addr: Socke
         bytes_total: total,
         bytes_transferred: meter.bytes_done,
         elapsed_ms: meter.elapsed_ms(),
+        text,
     }));
     Ok(())
 }

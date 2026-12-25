@@ -70,8 +70,12 @@ object Notifications {
         val code = if (o.trusted || o.qrVerified) "" else " · code ${o.sas.take(3)} ${o.sas.drop(3)}"
         val n = NotificationCompat.Builder(ctx, CH_OFFER)
             .setSmallIcon(R.drawable.ic_stat_nearbox)
-            .setContentTitle("${o.peer.name} wants to send you ${o.files} file${if (o.files == 1) "" else "s"}")
-            .setContentText(Format.bytes(o.bytes) + code)
+            .setContentTitle(when {
+                o.text != null && o.files == 0 -> "${o.peer.name} wants to send you text"
+                o.sync != null -> "${o.peer.name} wants to sync ${o.files} new file${if (o.files == 1) "" else "s"}"
+                else -> "${o.peer.name} wants to send you ${o.files} file${if (o.files == 1) "" else "s"}"
+            })
+            .setContentText((if (o.text != null && o.files == 0) o.text.take(80) else Format.bytes(o.bytes)) + code)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setCategory(NotificationCompat.CATEGORY_MESSAGE)
             .setContentIntent(openApp(ctx))
@@ -80,6 +84,19 @@ object Notifications {
             .addAction(0, "Accept", action(true))
             .build()
         runCatching { NotificationManagerCompat.from(ctx).notify(notifId(o.id), n) }
+    }
+
+    fun showText(ctx: Context, from: String, text: String, copied: Boolean) {
+        if (!canPost(ctx)) return
+        val n = NotificationCompat.Builder(ctx, CH_OFFER)
+            .setSmallIcon(R.drawable.ic_stat_nearbox)
+            .setContentTitle(if (copied) "Text from $from, copied" else "Text from $from")
+            .setContentText(text.take(200))
+            .setStyle(NotificationCompat.BigTextStyle().bigText(text.take(1000)))
+            .setContentIntent(openApp(ctx))
+            .setAutoCancel(true)
+            .build()
+        runCatching { NotificationManagerCompat.from(ctx).notify(3, n) }
     }
 
     fun cancelOffer(ctx: Context, id: String) = NotificationManagerCompat.from(ctx).cancel(notifId(id))

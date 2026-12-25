@@ -63,6 +63,8 @@
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="nearbox" android:host="pair" />
             </intent-filter>
+            <!-- Trusted devices as direct targets in the share sheet. -->
+            <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
         </activity>
 
         <service

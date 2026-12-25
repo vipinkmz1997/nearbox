@@ -38,7 +38,20 @@ About 15 minutes. You need: a Windows 10 (21H2+) or 11 PC, an Android 10+ phone,
 | 9 | Share a photo from the Gallery app → **Nearbox**. | It sends straight to the PC (or asks which device if several). |
 | 10 | Put the phone in airplane mode, turn only Wi-Fi back on, repeat test 2. | Works exactly the same: no internet is used. |
 
-## 3. Connect directly (no shared Wi-Fi)
+## 3. New in 0.2.0
+
+| # | Do this | Expect |
+|---|---|---|
+| 11 | In Explorer, right-click one or more files → **Send with Nearbox** (Windows 11: **Show more options** first). | Nearbox opens and asks which device. Pick the phone; it sends. |
+| 12 | After test 8, share a photo from Gallery and look at the top row of the share menu. | Your PC is listed there. Tapping it sends straight to the PC. |
+| 13 | Copy a link on the PC, click **Send text**, then send. | The phone shows the text with **Copy** and **Open link**; it's already on the phone's clipboard. |
+| 14 | On the phone, copy something, tap **Text**, send to the PC. Also share a link from Chrome → Nearbox. | The PC shows a toast and the text is on its clipboard. |
+| 15 | Accept once with **Remember this device** and **Accept without asking** ticked, then send again. | The second transfer starts with no prompt. In **Settings → Trusted devices** the switch turns it off again. |
+| 16 | On the phone, **Folder sync → Choose a folder**, pick your camera folder and the PC. On the PC, allow the phone to send without asking (test 15). | Photos appear in `Downloads\Nearbox\<folder name>` on the PC. Take a new photo: it follows within about 20 seconds while Nearbox is open. |
+| 17 | Press **Pause** in Folder sync, take a photo, wait, then **Resume**. | Nothing is copied while paused; after Resume only the new photo goes across. |
+| 18 | Two phones, Wi-Fi off on both: phone A **Connect directly → Start a hotspot here**; phone B **Connect directly → Scan a code**, scan A's code. | B joins A's hotspot (Android asks once), A appears on B, and files and text go both ways. |
+
+## 4. Connect directly (no shared Wi-Fi)
 
 These depend on your hardware, so they are the least tested parts.
 
@@ -47,14 +60,15 @@ These depend on your hardware, so they are the least tested parts.
   once to allow joining. Then both should see each other.
   If the PC says its Wi-Fi couldn't start a network, your Wi-Fi adapter or driver doesn't
   support it; use the next option. Please tell me which it was.
-- **Phone hotspot**: on the phone, **Connect directly → Phone hotspot → Start**. On the PC,
-  join the network it shows (Wi-Fi menu, or scan the code with the Windows Camera app). The
+- **Phone hotspot**: on the phone, **Connect directly → Start a hotspot here → Start**. Another
+  phone scans the code shown. For a PC, tap **Code for a PC** and join the network it shows (Wi-Fi
+  menu, or scan the code with the Windows Camera app). The
   PC appears on the phone within a few seconds.
 - **Typed address**: if devices don't appear on a network (some routers block devices from
   seeing each other), type the address from the other device's settings into
-  **Add by address** (PC) or **Connect directly → Or type the PC's address** (phone).
+  **Add by address** (PC) or **Connect directly → Or type the other device's address** (phone).
 
-## 4. Things that are expected
+## 5. Things that are expected
 
 - The phone receives only while Nearbox is open, or for 10 minutes after you switch on
   **Keep receiving in the background** (Android doesn't allow apps to listen all day).
@@ -62,8 +76,11 @@ These depend on your hardware, so they are the least tested parts.
   the tray icon.
 - Empty folders inside a folder sent *to the phone* are skipped (Android's Downloads
   storage has no empty folders). Everything else keeps its structure.
+- Folder sync copies new and changed files only; deleting a photo on the phone doesn't delete
+  the copy on the PC. It runs while Nearbox is open (or receiving in the background) on both.
+- Nearbox never starts a hotspot by itself. Starting one is a tap under **Connect directly**.
 
-## 5. What to send me
+## 6. What to send me
 
 For each test: worked / didn't work, and what you saw. For speed: file size, time, the
 speed shown, whether the PC was on Wi-Fi or Ethernet, and your phone model. If something

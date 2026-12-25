@@ -24,7 +24,18 @@ pub trait Ui: Send + Sync + 'static {
     fn emit(&self, event: &str, payload: Value);
     /// Bring the window forward (incoming offer).
     fn attention(&self) {}
+    /// Put received text on the clipboard. Returns true if it worked.
+    fn set_clipboard(&self, _text: &str) -> bool {
+        false
+    }
 }
+
+/// Longest text kept in the history list.
+const HISTORY_TEXT: usize = 4000;
+/// Most files offered in one sync round; the rest follow in the next round.
+const SYNC_BATCH: usize = 1000;
+/// How often the sync folder is checked while the target device is nearby.
+pub const SYNC_EVERY_SECS: u64 = 20;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "lowercase")]
@@ -39,6 +50,34 @@ pub struct TrustedDevice {
     pub id: String,
     pub name: String,
     pub dev: DevType,
+    /// Accept files, text and sync from this device without asking.
+    #[serde(default)]
+    pub auto_accept: bool,
+}
+
+/// One folder on this PC kept copied to one trusted device.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SyncConfig {
+    pub folder: PathBuf,
+    pub device_id: String,
+    pub device_name: String,
+    #[serde(default)]
+    pub paused: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Default)]
+pub struct SyncStatus {
+    /// Transfer id of the sync round that is running now.
+    pub running: Option<String>,
+    pub last_ms: u64,
+    /// Files copied in the last round.
+    pub last_files: usize,
+    /// Files already copied in total.
+    pub synced: usize,
+    pub error: Option<String>,
+    /// Don't try again before this time (after a decline or failure).
+    #[serde(skip)]
+    retry_after_ms: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -49,6 +88,8 @@ pub struct Settings {
     /// "system", "light" or "dark".
     pub theme: String,
     pub trusted: Vec<TrustedDevice>,
+    #[serde(default)]
+    pub sync: Option<SyncConfig>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -74,6 +115,12 @@ pub struct HistoryItem {
     #[serde(default)]
     pub addr: Option<String>,
     pub resumable: bool,
+    /// Text that was sent or received (shortened).
+    #[serde(default)]
+    pub text: Option<String>,
+    /// Folder sync round: the folder's name.
+    #[serde(default)]
+    pub sync: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -92,6 +139,8 @@ pub struct TransferView {
     pub files_total: usize,
     pub current_file: String,
     pub speed_bps: f64,
+    /// files | text | sync
+    pub kind: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -109,6 +158,10 @@ pub struct OfferView {
     pub have_bytes: u64,
     pub sample: Vec<String>,
     pub folders: Vec<String>,
+    /// Text sent with the offer (first 2000 characters).
+    pub text: Option<String>,
+    pub text_len: usize,
+    pub sync: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -134,6 +187,17 @@ struct Inner {
     approved: HashSet<String>,
     /// Sends: transfer id -> (paths, addr) for history/resume.
     send_meta: HashMap<String, (Vec<PathBuf>, String)>,
+    /// Files handed over from Explorer ("Send with Nearbox"), waiting for a device.
+    share: Vec<PathBuf>,
+    sync_status: SyncStatus,
+    /// Files already copied by folder sync: "rel\0size\0mtime".
+    sync_sent: HashSet<String>,
+    /// Running sync round: offered path -> key.
+    sync_batch: HashMap<String, String>,
+    /// Sends of text: transfer id -> text (for the history line).
+    sent_text: HashMap<String, String>,
+    /// Receives: transfer id -> files | text | sync (for the progress row).
+    recv_kind: HashMap<String, String>,
 }
 
 pub struct App {
@@ -204,7 +268,9 @@ impl App {
             receive_mode: ReceiveMode::Everyone,
             theme: "system".into(),
             trusted: vec![],
+            sync: None,
         });
+        let sync_sent: HashSet<String> = read_json(&opts.data_dir.join("sync-state.json")).unwrap_or_default();
         let history: Vec<HistoryItem> = read_json(&opts.data_dir.join("history.json")).unwrap_or_default();
         let local = Arc::new(RwLock::new(LocalInfo {
             name: settings.name.clone(),
@@ -227,6 +293,12 @@ impl App {
                 history,
                 approved: HashSet::new(),
                 send_meta: HashMap::new(),
+                share: vec![],
+                sync_status: SyncStatus { synced: sync_sent.len(), ..Default::default() },
+                sync_sent,
+                sync_batch: HashMap::new(),
+                sent_text: HashMap::new(),
+                recv_kind: HashMap::new(),
             }),
             data_dir: opts.data_dir,
             ui,
@@ -237,6 +309,7 @@ impl App {
             udp_port: opts.udp_port,
         });
         tokio::spawn(pump(app.clone(), rx));
+        tokio::spawn(sync_loop(Arc::downgrade(&app)));
         app.apply_receive_mode().await;
         match discovery::start(app.identity.device_id.clone(), app.local.clone(), app.port.clone(), app.udp_port, app.tx.clone()) {
             Ok(d) => *app.discovery.lock().unwrap() = Some(d),
@@ -314,6 +387,16 @@ impl App {
             "offers": inner.offers.values().map(|o| &o.0).collect::<Vec<_>>(),
             "transfers": inner.transfers.values().collect::<Vec<_>>(),
             "history": inner.history,
+            "share": inner.share.iter().map(|p| p.to_string_lossy().into_owned()).collect::<Vec<_>>(),
+            "sync": inner.settings.sync.as_ref().map(|c| json!({
+                "folder": c.folder,
+                "name": c.folder.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+                "device_id": c.device_id,
+                "device_name": c.device_name,
+                "paused": c.paused,
+                "online": inner.peers.iter().any(|p| p.id == c.device_id && p.port != 0),
+                "status": inner.sync_status,
+            })),
         })
     }
 
@@ -370,7 +453,7 @@ impl App {
             .map(|b| if b.is_ascii_alphanumeric() { (b as char).to_string() } else { format!("%{b:02X}") })
             .collect();
         format!(
-            "nearbox://pair?v=1&h={ip}&p={}&id={}&n={name}&t={}",
+            "nearbox://pair?v=1&h={ip}&p={}&id={}&n={name}&t={}&d=pc",
             self.receive_port(),
             self.identity.device_id,
             l.qr_token
@@ -421,6 +504,36 @@ impl App {
         if sel.files.is_empty() && sel.empty_dirs.is_empty() {
             return Err("The selection has no files.".into());
         }
+        Ok(self.start_send(addr, expected, peer, sel, paths, transfer_id, None, None))
+    }
+
+    /// Sends a piece of text (for example the clipboard). It lands on the other device's clipboard.
+    pub fn send_text(self: &Arc<Self>, peer_id: Option<String>, address: Option<String>, text: String) -> Result<String, String> {
+        if text.trim().is_empty() {
+            return Err("There's no text to send.".into());
+        }
+        if text.len() > nearbox_engine::MAX_TEXT {
+            return Err("That text is too long to send (1 MB at most).".into());
+        }
+        let (addr, expected, peer) = self.target(peer_id.as_deref(), address.as_deref())?;
+        let tid = sender::new_transfer_id();
+        self.inner.lock().unwrap().sent_text.insert(tid.clone(), text.clone());
+        Ok(self.start_send(addr, expected, peer, items::Selection::default(), vec![], Some(tid), Some(text), None))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn start_send(
+        self: &Arc<Self>,
+        addr: SocketAddr,
+        expected: Option<String>,
+        peer: PeerInfo,
+        sel: items::Selection,
+        paths: Vec<PathBuf>,
+        transfer_id: Option<String>,
+        text: Option<String>,
+        sync: Option<String>,
+    ) -> String {
+        let kind = if sync.is_some() { "sync" } else if text.is_some() && sel.files.is_empty() { "text" } else { "files" };
         let tid = transfer_id.unwrap_or_else(sender::new_transfer_id);
         let view = TransferView {
             id: tid.clone(),
@@ -436,6 +549,7 @@ impl App {
             files_total: sel.files.len(),
             current_file: String::new(),
             speed_bps: 0.0,
+            kind: kind.into(),
         };
         {
             let mut inner = self.inner.lock().unwrap();
@@ -451,6 +565,8 @@ impl App {
             transfer_id: tid.clone(),
             files: sel.files,
             empty_dirs: sel.empty_dirs,
+            text,
+            sync,
         };
         let app = self.clone();
         tokio::spawn(async move {
@@ -459,18 +575,23 @@ impl App {
             app.controls.remove(&rep.transfer_id);
             let _ = app.tx.send(Event::Finished(rep));
         });
-        Ok(tid)
+        tid
     }
 
     /// Answer an incoming offer.
     pub fn respond(&self, transfer_id: &str, accept: bool, remember: bool) {
+        self.respond_with(transfer_id, accept, remember, false)
+    }
+
+    /// Answer an incoming offer. `auto`: with `remember`, also accept from this device without asking from now on.
+    pub fn respond_with(&self, transfer_id: &str, accept: bool, remember: bool, auto: bool) {
         let entry = self.inner.lock().unwrap().offers.remove(transfer_id);
         if let Some((view, tx)) = entry {
             if accept {
                 let mut inner = self.inner.lock().unwrap();
                 inner.approved.insert(transfer_id.to_string());
                 if remember && !inner.settings.trusted.iter().any(|t| t.id == view.peer_id) {
-                    inner.settings.trusted.push(TrustedDevice { id: view.peer_id.clone(), name: view.peer_name.clone(), dev: view.peer_dev });
+                    inner.settings.trusted.push(TrustedDevice { id: view.peer_id.clone(), name: view.peer_name.clone(), dev: view.peer_dev, auto_accept: auto });
                     let s = inner.settings.clone();
                     drop(inner);
                     self.save_settings(&s);
@@ -543,10 +664,229 @@ impl App {
         Ok(())
     }
 
+    /// Accept from a trusted device without asking (or ask again).
+    pub fn set_auto_accept(&self, device_id: &str, on: bool) {
+        {
+            let mut inner = self.inner.lock().unwrap();
+            if let Some(t) = inner.settings.trusted.iter_mut().find(|t| t.id == device_id) {
+                t.auto_accept = on;
+            }
+            let s = inner.settings.clone();
+            drop(inner);
+            self.save_settings(&s);
+        }
+        self.push("settings");
+    }
+
+    /// Trust a device that is nearby (from its card), optionally with auto-accept.
+    pub fn trust(&self, device_id: &str, auto: bool) -> Result<(), String> {
+        {
+            let mut inner = self.inner.lock().unwrap();
+            let p = inner
+                .peers
+                .iter()
+                .find(|p| p.id == device_id)
+                .cloned()
+                .ok_or_else(|| "That device isn't nearby any more.".to_string())?;
+            match inner.settings.trusted.iter_mut().find(|t| t.id == device_id) {
+                Some(t) => t.auto_accept = auto,
+                None => inner.settings.trusted.push(TrustedDevice { id: p.id, name: p.name, dev: p.dev, auto_accept: auto }),
+            }
+            let s = inner.settings.clone();
+            drop(inner);
+            self.save_settings(&s);
+        }
+        self.push("settings");
+        Ok(())
+    }
+
+    /// Files handed over from Explorer's "Send with Nearbox". They wait until a device is picked.
+    pub fn queue_share(&self, paths: Vec<PathBuf>) {
+        let paths: Vec<PathBuf> = paths.into_iter().filter(|p| p.exists()).collect();
+        if paths.is_empty() {
+            return;
+        }
+        {
+            let mut inner = self.inner.lock().unwrap();
+            for p in paths {
+                if !inner.share.contains(&p) {
+                    inner.share.push(p);
+                }
+            }
+        }
+        self.ui.attention();
+        self.push("share");
+    }
+
+    /// Sends the queued Explorer files to a device (or drops them when `peer_id` is None).
+    pub fn send_share(self: &Arc<Self>, peer_id: Option<String>) -> Result<Option<String>, String> {
+        let paths = std::mem::take(&mut self.inner.lock().unwrap().share);
+        let r = match peer_id {
+            Some(id) if !paths.is_empty() => self.send(Some(id), None, paths.clone(), None).map(Some),
+            _ => Ok(None),
+        };
+        if r.is_err() {
+            self.inner.lock().unwrap().share = paths;
+        }
+        self.push("share");
+        r
+    }
+
+    /// Keep `folder` copied to the trusted device `device_id` whenever it is nearby.
+    pub fn set_sync(self: &Arc<Self>, folder: PathBuf, device_id: &str) -> Result<(), String> {
+        if !folder.is_dir() {
+            return Err("Choose a folder to keep in sync.".into());
+        }
+        {
+            let mut inner = self.inner.lock().unwrap();
+            let t = inner
+                .settings
+                .trusted
+                .iter()
+                .find(|t| t.id == device_id)
+                .cloned()
+                .ok_or("Sync works with trusted devices. Trust the device first.")?;
+            let same_folder = inner.settings.sync.as_ref().map(|c| c.folder == folder).unwrap_or(false);
+            if !same_folder {
+                inner.sync_sent.clear();
+                write_json(&self.data_dir.join("sync-state.json"), &inner.sync_sent);
+            }
+            inner.settings.sync = Some(SyncConfig { folder, device_id: t.id, device_name: t.name, paused: false });
+            inner.sync_status = SyncStatus { synced: inner.sync_sent.len(), ..Default::default() };
+            let s = inner.settings.clone();
+            drop(inner);
+            self.save_settings(&s);
+        }
+        self.push("sync");
+        self.maybe_sync();
+        Ok(())
+    }
+
+    /// Pause or resume folder sync. Pausing also pauses a round that is running.
+    pub fn pause_sync(self: &Arc<Self>, paused: bool) {
+        let running = {
+            let mut inner = self.inner.lock().unwrap();
+            if let Some(c) = inner.settings.sync.as_mut() {
+                c.paused = paused;
+            }
+            inner.sync_status.retry_after_ms = 0;
+            inner.sync_status.error = None;
+            let s = inner.settings.clone();
+            let running = inner.sync_status.running.clone();
+            drop(inner);
+            self.save_settings(&s);
+            running
+        };
+        if paused {
+            if let Some(tid) = running.filter(|t| !t.is_empty()) {
+                self.controls.cancel(&tid, true);
+            }
+        }
+        self.push("sync");
+        if !paused {
+            self.maybe_sync();
+        }
+    }
+
+    /// Stop syncing altogether (files already copied stay where they are).
+    pub fn stop_sync(&self) {
+        let running = {
+            let mut inner = self.inner.lock().unwrap();
+            let r = inner.sync_status.running.take();
+            inner.settings.sync = None;
+            inner.sync_sent.clear();
+            inner.sync_batch.clear();
+            inner.sync_status = SyncStatus::default();
+            write_json(&self.data_dir.join("sync-state.json"), &inner.sync_sent);
+            let s = inner.settings.clone();
+            drop(inner);
+            self.save_settings(&s);
+            r
+        };
+        if let Some(tid) = running.filter(|t| !t.is_empty()) {
+            self.controls.cancel(&tid, true);
+        }
+        self.push("sync");
+    }
+
+    /// Check the folder now instead of waiting for the next round.
+    pub fn sync_now(self: &Arc<Self>) {
+        self.inner.lock().unwrap().sync_status.retry_after_ms = 0;
+        self.maybe_sync();
+    }
+
+    /// Starts a sync round (off the async threads, since it reads the folder) if sync is on,
+    /// the device is nearby and something is new.
+    pub fn maybe_sync(self: &Arc<Self>) {
+        let app = self.clone();
+        tokio::task::spawn_blocking(move || app.sync_round());
+    }
+
+    fn sync_round(self: &Arc<Self>) {
+        let (cfg, sent) = {
+            let mut inner = self.inner.lock().unwrap();
+            let Some(cfg) = inner.settings.sync.clone() else { return };
+            if cfg.paused || inner.sync_status.running.is_some() || now_ms() < inner.sync_status.retry_after_ms {
+                return;
+            }
+            if !inner.peers.iter().chain(inner.manual.values()).any(|p| p.id == cfg.device_id && p.port != 0) {
+                return;
+            }
+            // Claim the round ("" = still reading the folder) so two checks can't both start one.
+            inner.sync_status.running = Some(String::new());
+            (cfg, inner.sync_sent.clone())
+        };
+        let release = |err: Option<String>, retry_ms: u64| {
+            let mut inner = self.inner.lock().unwrap();
+            inner.sync_status.running = None;
+            inner.sync_status.error = err;
+            inner.sync_status.last_ms = now_ms();
+            if retry_ms > 0 {
+                inner.sync_status.retry_after_ms = now_ms() + retry_ms;
+            }
+            drop(inner);
+            self.push("sync");
+        };
+        let Some(label) = cfg.folder.file_name().map(|n| n.to_string_lossy().into_owned()) else {
+            return release(Some("Choose a folder, not a whole drive.".into()), 60_000);
+        };
+        let sel = match items::collect(&[cfg.folder.clone()]) {
+            Ok(s) => s,
+            Err(e) => return release(Some(format!("Can't read the folder: {e}")), 60_000),
+        };
+        let key = |f: &items::SendItem| format!("{}\0{}\0{}", f.rel, f.size, f.mtime_ms);
+        let mut files: Vec<items::SendItem> = sel.files.into_iter().filter(|f| !sent.contains(&key(f))).collect();
+        files.truncate(SYNC_BATCH);
+        if files.is_empty() {
+            return release(None, 0);
+        }
+        let Ok((addr, expected, peer)) = self.target(Some(&cfg.device_id), None) else {
+            return release(None, 0);
+        };
+        let tid = sender::new_transfer_id();
+        {
+            let mut inner = self.inner.lock().unwrap();
+            if inner.settings.sync.as_ref().map(|c| c.paused || c.folder != cfg.folder).unwrap_or(true) {
+                // Paused or changed while the folder was being read.
+                inner.sync_status.running = None;
+                return;
+            }
+            inner.sync_batch = files.iter().map(|f| (f.rel.clone(), key(f))).collect();
+            inner.sync_status.running = Some(tid.clone());
+            inner.sync_status.error = None;
+        }
+        let sel = items::Selection { files, empty_dirs: vec![] };
+        self.start_send(addr, expected, peer, sel, vec![], Some(tid), None, Some(label));
+        self.push("sync");
+    }
+
     pub fn forget(&self, device_id: &str) {
         {
             let mut inner = self.inner.lock().unwrap();
             inner.settings.trusted.retain(|t| t.id != device_id);
+            if inner.settings.sync.as_ref().is_some_and(|c| c.device_id == device_id) {
+                inner.settings.sync = None;
+            }
             let s = inner.settings.clone();
             drop(inner);
             self.save_settings(&s);
@@ -566,7 +906,7 @@ impl App {
         self.inner.lock().unwrap().settings.clone()
     }
 
-    fn finish(&self, rep: TransferReport) {
+    fn finish(self: &Arc<Self>, rep: TransferReport) {
         let mut inner = self.inner.lock().unwrap();
         let view = inner.transfers.remove(&rep.transfer_id);
         let meta = inner.send_meta.remove(&rep.transfer_id);
@@ -587,7 +927,46 @@ impl App {
             .take(4)
             .map(|f| f.saved_as.clone().unwrap_or_else(|| f.path.clone()))
             .collect();
-        let resumable = rep.direction == Direction::Send && matches!(outcome.as_str(), "paused" | "failed" | "cancelled");
+        let sent_text = inner.sent_text.remove(&rep.transfer_id);
+        let text = if rep.direction == Direction::Receive { rep.text.clone() } else { sent_text };
+        let kind = view.as_ref().map(|v| v.kind.clone()).unwrap_or_default();
+        let is_sync_round = inner.sync_status.running.as_deref() == Some(rep.transfer_id.as_str());
+        let sync_label = if is_sync_round || kind == "sync" {
+            rep.files.first().and_then(|f| f.path.split('/').next()).map(|s| s.to_string()).or_else(|| Some("Folder".into()))
+        } else {
+            None
+        };
+        if is_sync_round {
+            let batch = std::mem::take(&mut inner.sync_batch);
+            let mut copied = 0;
+            for f in rep.files.iter().filter(|f| f.ok) {
+                if let Some(k) = batch.get(&f.path) {
+                    inner.sync_sent.insert(k.clone());
+                    copied += 1;
+                }
+            }
+            write_json(&self.data_dir.join("sync-state.json"), &inner.sync_sent);
+            let st = &mut inner.sync_status;
+            st.running = None;
+            st.last_ms = now_ms();
+            st.last_files = copied;
+            st.error = match &rep.outcome {
+                Outcome::Declined(r) if r == "declined" => Some("The other device declined. Turn on auto-accept for this PC there.".into()),
+                Outcome::Declined(r) if r == "no_space" => Some("The other device is out of space.".into()),
+                Outcome::Declined(r) => Some(format!("The other device refused ({r}).")),
+                Outcome::Failed(_) => Some("The connection dropped. Nearbox will try again.".into()),
+                _ => None,
+            };
+            st.retry_after_ms = match &rep.outcome {
+                Outcome::Declined(_) => now_ms() + 10 * 60_000,
+                Outcome::Failed(_) => now_ms() + 60_000,
+                _ => 0,
+            };
+            inner.sync_status.synced = inner.sync_sent.len();
+        }
+        // A sync round that finished in full may have more to send.
+        let more_sync = is_sync_round && matches!(rep.outcome, Outcome::Completed);
+        let resumable = rep.direction == Direction::Send && !is_sync_round && kind != "text" && matches!(outcome.as_str(), "paused" | "failed" | "cancelled");
         let files = if rep.files.is_empty() { view.as_ref().map(|v| v.files_total).unwrap_or(0) } else { rep.files.len() };
         let item = HistoryItem {
             id: rep.transfer_id.clone(),
@@ -605,6 +984,8 @@ impl App {
             paths: meta.as_ref().map(|m| m.0.clone()).unwrap_or_default(),
             addr: meta.map(|m| m.1),
             resumable,
+            text: text.as_ref().map(|t| t.chars().take(HISTORY_TEXT).collect()),
+            sync: sync_label,
         };
         inner.history.retain(|h| h.id != item.id);
         inner.history.insert(0, item);
@@ -612,8 +993,25 @@ impl App {
         let h = inner.history.clone();
         drop(inner);
         self.save_history(&h);
-        self.ui.emit("nb-finished", serde_json::to_value(&rep).unwrap_or(Value::Null));
+        let mut copied = false;
+        if rep.direction == Direction::Receive && matches!(rep.outcome, Outcome::Completed) {
+            if let Some(t) = &rep.text {
+                copied = self.ui.set_clipboard(t);
+            }
+        }
+        let mut v = serde_json::to_value(&rep).unwrap_or(Value::Null);
+        v["copied"] = json!(copied);
+        v["kind"] = json!(kind);
+        self.ui.emit("nb-finished", v);
         self.push("finished");
+        if more_sync {
+            // Runs from the event pump; start the next round shortly.
+            let app = self.clone();
+            tokio::spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+                app.maybe_sync();
+            });
+        }
     }
 }
 
@@ -631,6 +1029,12 @@ async fn pump(app: Arc<App>, mut rx: mpsc::UnboundedReceiver<Event>) {
     while let Some(ev) = rx.recv().await {
         match ev {
             Event::Peers(list) => {
+                let sync_target_back = {
+                    let inner = app.inner.lock().unwrap();
+                    inner.settings.sync.as_ref().is_some_and(|c| {
+                        !inner.peers.iter().any(|p| p.id == c.device_id && p.port != 0) && list.iter().any(|p| p.id == c.device_id && p.port != 0)
+                    })
+                };
                 let mut inner = app.inner.lock().unwrap();
                 // Refresh names of trusted devices that renamed themselves.
                 for p in &list {
@@ -642,13 +1046,21 @@ async fn pump(app: Arc<App>, mut rx: mpsc::UnboundedReceiver<Event>) {
                 inner.peers = list;
                 drop(inner);
                 app.push("devices");
+                if sync_target_back {
+                    // The sync device just came nearby: copy what's new right away.
+                    app.maybe_sync();
+                }
             }
             Event::Offer(o) => {
-                let (mode, trusted, resume) = {
-                    let inner = app.inner.lock().unwrap();
+                let (mode, trusted, auto, resume) = {
+                    let mut inner = app.inner.lock().unwrap();
+                    let kind = if o.sync.is_some() { "sync" } else if o.text.is_some() && o.files.is_empty() { "text" } else { "files" };
+                    inner.recv_kind.insert(o.transfer_id.clone(), kind.into());
+                    let t = inner.settings.trusted.iter().find(|t| t.id == o.peer.id);
                     (
                         inner.settings.receive_mode.clone(),
-                        inner.settings.trusted.iter().any(|t| t.id == o.peer.id),
+                        t.is_some(),
+                        t.map(|t| t.auto_accept).unwrap_or(false),
                         inner.approved.contains(&o.transfer_id),
                     )
                 };
@@ -656,8 +1068,8 @@ async fn pump(app: Arc<App>, mut rx: mpsc::UnboundedReceiver<Event>) {
                     let _ = o.responder.send(Decision::Decline);
                     continue;
                 }
-                if resume {
-                    // The user already approved this transfer before it was paused.
+                if resume || auto {
+                    // Approved before it was paused, or a trusted device the user lets in without asking.
                     let _ = o.responder.send(Decision::Accept);
                     continue;
                 }
@@ -678,13 +1090,19 @@ async fn pump(app: Arc<App>, mut rx: mpsc::UnboundedReceiver<Event>) {
                     have_bytes: o.already_have_bytes,
                     sample: o.files.iter().take(6).map(|f| f.path.clone()).collect(),
                     folders,
+                    text: o.text.as_ref().map(|t| t.chars().take(2000).collect()),
+                    text_len: o.text.as_ref().map(|t| t.chars().count()).unwrap_or(0),
+                    sync: o.sync.clone(),
                 };
                 app.inner.lock().unwrap().offers.insert(o.transfer_id.clone(), (view, o.responder));
                 app.ui.attention();
                 app.push("offer");
             }
             Event::OfferWithdrawn { transfer_id } => {
-                app.inner.lock().unwrap().offers.remove(&transfer_id);
+                let mut inner = app.inner.lock().unwrap();
+                inner.offers.remove(&transfer_id);
+                inner.recv_kind.remove(&transfer_id);
+                drop(inner);
                 app.push("offer");
             }
             Event::Connected { transfer_id, peer, sas } => {
@@ -704,7 +1122,9 @@ async fn pump(app: Arc<App>, mut rx: mpsc::UnboundedReceiver<Event>) {
                 app.push("transfer");
             }
             Event::Started { transfer_id, peer, direction, bytes_total, files_total } => {
-                app.inner.lock().unwrap().transfers.insert(
+                let mut inner = app.inner.lock().unwrap();
+                let kind = inner.recv_kind.remove(&transfer_id).unwrap_or_else(|| "files".into());
+                inner.transfers.insert(
                     transfer_id.clone(),
                     TransferView {
                         id: transfer_id,
@@ -720,8 +1140,10 @@ async fn pump(app: Arc<App>, mut rx: mpsc::UnboundedReceiver<Event>) {
                         files_total,
                         current_file: String::new(),
                         speed_bps: 0.0,
+                        kind,
                     },
                 );
+                drop(inner);
                 app.push("transfer");
             }
             Event::Progress(p) => {
@@ -743,4 +1165,15 @@ async fn pump(app: Arc<App>, mut rx: mpsc::UnboundedReceiver<Event>) {
         }
     }
 }
+/// Checks the sync folder every few seconds while the app runs.
+async fn sync_loop(app: std::sync::Weak<App>) {
+    loop {
+        tokio::time::sleep(std::time::Duration::from_secs(SYNC_EVERY_SECS)).await;
+        match app.upgrade() {
+            Some(a) => a.maybe_sync(),
+            None => return,
+        }
+    }
+}
+
 pub use nearbox_engine::crypto::random_hex;

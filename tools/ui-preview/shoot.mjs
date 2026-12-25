@@ -7,7 +7,7 @@ mkdirSync(out, { recursive: true });
 const page = resolve("windows/ui/preview.html");
 const browser = await chromium.launch();
 const ctx = await browser.newContext({ viewport: { width: 1100, height: 740 }, deviceScaleFactor: 1 });
-for (const scene of ["home", "empty", "offer", "home-dark", "offer-dark"]) {
+for (const scene of ["home", "empty", "offer", "home-dark", "offer-dark", "offer-text", "share", "sync-paused"]) {
   const p = await ctx.newPage();
   await p.goto(`file://${page}?scene=${scene}`);
   await p.waitForTimeout(600);

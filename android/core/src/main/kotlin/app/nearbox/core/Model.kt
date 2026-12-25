@@ -12,6 +12,8 @@ object Protocol {
     const val MAX_JSON = 16 shl 20
     const val MAX_FILES = 100_000
     const val MAX_DIRS = 10_000
+    /** Longest text accepted in one offer. */
+    const val MAX_TEXT = 1 shl 20
 }
 
 enum class DevType(val wire: String) {
@@ -70,6 +72,8 @@ data class TransferReport(
     val bytesTotal: Long,
     val bytesTransferred: Long,
     val elapsedMs: Long,
+    /** Receive side: text that came with the transfer. */
+    val text: String? = null,
 )
 
 /** An incoming offer waiting for the user's answer: call [respond] exactly once. */
@@ -82,6 +86,10 @@ class IncomingOffer(
     val emptyDirs: Int,
     val totalBytes: Long,
     val alreadyHaveBytes: Long,
+    /** Text or clipboard sent with the offer. */
+    val text: String? = null,
+    /** Folder sync label: files go into this folder, merged with what is there. */
+    val sync: String? = null,
     val respond: (accept: Boolean) -> Unit,
 )
 

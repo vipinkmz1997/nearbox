@@ -108,10 +108,11 @@ function transferParts(t) {
   const send = t.direction === "send";
   const pct = t.bytes_total ? Math.min(100, (100 * t.bytes_done) / t.bytes_total) : 0;
   let title, sub;
-  if (t.status === "connecting") { title = `Connecting to ${t.peer_name}…`; sub = `${t.files_total} file${t.files_total === 1 ? "" : "s"} · ${fmtBytes(t.bytes_total)}`; }
+  const what = t.kind === "text" ? "text" : `${t.files_total} file${t.files_total === 1 ? "" : "s"} · ${fmtBytes(t.bytes_total)}`;
+  if (t.status === "connecting") { title = `Connecting to ${t.peer_name}…`; sub = what; }
   else if (t.status === "waiting") { title = `Waiting for ${t.peer_name} to accept`; sub = `Code <span class="code">${esc(code(t.sas))}</span> should match the other screen`; }
   else {
-    title = `${send ? "Sending to" : "Receiving from"} ${t.peer_name}`;
+    title = t.kind === "sync" ? `${send ? "Syncing to" : "Sync from"} ${t.peer_name}` : t.kind === "text" ? `${send ? "Sending text to" : "Text from"} ${t.peer_name}` : `${send ? "Sending to" : "Receiving from"} ${t.peer_name}`;
     const left = t.bytes_total - t.bytes_done;
     sub = [esc(t.current_file || ""), `${fmtBytes(t.bytes_done)} of ${fmtBytes(t.bytes_total)}`, fmtSpeed(t.speed_bps), fmtEta(left, t.speed_bps)].filter(Boolean).join(" · ");
   }
@@ -174,14 +175,20 @@ function renderTransfers() {
       completed: ["ok", send ? "Sent" : "Received"], partial: ["warn", "Some files failed"], declined: ["bad", h.detail === "no_space" ? "Not enough space" : "Declined"],
       cancelled: ["", "Cancelled"], paused: ["warn", "Paused"], failed: ["bad", "Interrupted"],
     }[h.outcome] || ["", h.outcome];
-    const what = h.names?.length ? h.names.slice(0, 2).join(", ") + (h.files > 2 ? ` +${h.files - 2}` : "") : `${h.files} file${h.files === 1 ? "" : "s"}`;
+    const plural = (n) => `${n} file${n === 1 ? "" : "s"}`;
+    const what = h.text ? "“" + h.text.slice(0, 90) + (h.text.length > 90 ? "…" : "") + "”"
+      : h.sync ? `Folder sync: ${h.sync} (${plural(h.files)})`
+      : h.names?.length ? h.names.slice(0, 2).join(", ") + (h.files > 2 ? ` +${h.files - 2}` : "") : plural(h.files);
     const actions = [];
-    if (!send && h.outcome === "completed" && h.folder) actions.push(`<button class="btn small" data-open="${esc(h.folder)}">Open folder</button>`);
+    if (h.text && h.outcome === "completed") actions.push(`<button class="btn small" data-copy="${esc(h.id)}">Copy</button>`);
+    const link = h.text && linkIn(h.text);
+    if (link && !send && h.outcome === "completed") actions.push(`<button class="btn small" data-link="${esc(link)}">Open link</button>`);
+    if (!send && !h.text && h.outcome === "completed" && h.folder) actions.push(`<button class="btn small" data-open="${esc(h.folder)}">Open folder</button>`);
     if (h.resumable) actions.push(`<button class="btn small" data-resume="${esc(h.id)}">${h.outcome === "paused" ? "Resume" : "Retry"}</button>`);
     return `<div class="hist" title="${esc(h.detail || "")}">
       <div class="h-icon">${send ? ICONS.up : ICONS.down}</div>
       <div style="min-width:0"><div class="t-title">${esc(what)}</div>
-        <div class="t-sub">${send ? "To" : "From"} ${esc(h.peer_name)} · ${fmtBytes(h.bytes)} · ${ago(h.time_ms)}</div></div>
+        <div class="t-sub">${send ? "To" : "From"} ${esc(h.peer_name)}${h.text ? "" : " · " + fmtBytes(h.bytes)} · ${ago(h.time_ms)}</div></div>
       <span class="pill ${pill[0]}">${esc(pill[1])}</span>
       <div class="t-actions">${actions.join("")}</div></div>`;
   }).join(""));
@@ -203,24 +210,37 @@ function renderOffer() {
   const o = offers[0];
   if (ov.dataset.id === o.id && !ov.classList.contains("hidden")) return;
   ov.dataset.id = o.id;
-  const folders = o.folders?.length ? `<div class="small muted" style="margin-top:6px">Folders: ${o.folders.map(esc).join(", ")}</div>` : "";
+  const folders = o.folders?.length && !o.sync ? `<div class="small muted" style="margin-top:6px">Folders: ${o.folders.map(esc).join(", ")}</div>` : "";
+  const isText = o.text != null && o.files === 0;
+  const headline = isText ? `${esc(o.peer_name)} wants to send you text`
+    : o.sync ? `${esc(o.peer_name)} wants to sync ${o.files} new file${o.files === 1 ? "" : "s"} from “${esc(o.sync)}”`
+    : `${esc(o.peer_name)} wants to send you ${o.files} file${o.files === 1 ? "" : "s"}`;
+  const body = isText ? `<div class="text-preview">${esc(o.text)}${o.text_len > o.text.length ? "…" : ""}</div><div class="small muted" style="margin-top:6px">It will be copied to your clipboard.</div>`
+    : `<div class="files-box">${o.sample.map((f) => `<div>${esc(f)}</div>`).join("")}${o.files > o.sample.length ? `<div class="muted">and ${o.files - o.sample.length} more…</div>` : ""}</div>`;
+  const sizeLine = isText ? `${o.text_len} characters` : `${fmtBytes(o.bytes)}${o.have_bytes ? ` · ${fmtBytes(o.have_bytes)} already here, will resume` : ""}`;
   const verify = o.trusted ? `<div class="small muted" style="margin-top:12px">✓ ${esc(o.peer_name)} is a trusted device.</div>`
     : o.qr_verified ? `<div class="small muted" style="margin-top:12px">✓ Connected by scanning this PC's code.</div>`
     : `<div class="codebox"><div><div class="strong">Check this code</div><div class="small muted">It must match the one on ${esc(o.peer_name)}.</div></div><div class="code">${esc(code(o.sas))}</div></div>`;
   $("offerModal").innerHTML = `
     <div class="who"><div class="avatar">${o.peer_dev === "android" ? ICONS.android : ICONS.pc}</div>
-      <div><h3>${esc(o.peer_name)} wants to send you ${o.files} file${o.files === 1 ? "" : "s"}</h3>
-      <div class="muted">${fmtBytes(o.bytes)}${o.have_bytes ? ` · ${fmtBytes(o.have_bytes)} already here, will resume` : ""} · device ${esc(o.peer_short_id)}</div></div></div>
-    <div class="files-box">${o.sample.map((f) => `<div>${esc(f)}</div>`).join("")}${o.files > o.sample.length ? `<div class="muted">and ${o.files - o.sample.length} more…</div>` : ""}</div>
+      <div><h3>${headline}</h3>
+      <div class="muted">${sizeLine} · device ${esc(o.peer_short_id)}</div></div></div>
+    ${body}
     ${folders}${verify}
-    ${o.trusted ? "" : `<label class="check"><input type="checkbox" id="rememberChk" /> Remember this device</label>`}
+    ${o.trusted ? `<label class="check"><input type="checkbox" id="autoChk" /> Accept from ${esc(o.peer_name)} without asking from now on</label>`
+      : `<label class="check"><input type="checkbox" id="rememberChk" /> Remember this device</label>
+         <label class="check hidden" id="autoRow"><input type="checkbox" id="autoChk" checked /> Accept from it without asking from now on</label>`}
     <div class="row"><button class="btn" id="declineBtn">Decline</button><button class="btn primary" id="acceptBtn">Accept</button></div>`;
   ov.classList.remove("hidden");
+  const rem = $("rememberChk");
+  if (rem) rem.onchange = () => $("autoRow").classList.toggle("hidden", !rem.checked);
   $("declineBtn").onclick = () => { ov.classList.add("hidden"); invoke("respond", { id: o.id, accept: false, remember: false }); };
   $("acceptBtn").onclick = () => {
-    const remember = !!$("rememberChk")?.checked;
+    const remember = !!rem?.checked;
+    const auto = !!$("autoChk")?.checked && (o.trusted || remember);
     ov.classList.add("hidden");
-    invoke("respond", { id: o.id, accept: true, remember });
+    invoke("respond", { id: o.id, accept: true, remember, auto });
+    if (o.trusted && auto) invoke("set_auto_accept", { id: o.peer_id, on: true });
   };
 }
 
@@ -230,7 +250,111 @@ function render() {
   renderDevices();
   renderTransfers();
   renderOffer();
+  renderSync();
+  renderShare();
   if (!$("settingsOverlay").classList.contains("hidden")) renderSettings();
+}
+
+// ---------- text, Explorer share, folder sync ----------
+
+function linkIn(text) {
+  const m = String(text || "").match(/https?:\/\/[^\s"<>]+/);
+  return m ? m[0] : null;
+}
+function devIcon(d) { return d.dev === "android" ? ICONS.android : ICONS.pc; }
+function pickList(devs, attr) {
+  if (!devs.length) return `<div class="muted small" style="margin-top:12px">No devices nearby yet. Open Nearbox on your phone.</div>`;
+  return `<div class="pick-list">${devs.map((d) => `<button class="pick" ${attr}="${esc(d.id)}" ${d.receiving ? "" : "disabled"}>
+    <div class="avatar">${devIcon(d)}</div><div><div class="strong">${esc(d.name)}</div>
+    <div class="small muted">${d.receiving ? (d.trusted ? "Trusted · ready" : "Ready") : "Not receiving"}</div></div></button>`).join("")}</div>`;
+}
+
+function renderShare() {
+  const ov = $("shareOverlay");
+  const items = S.share || [];
+  if (!items.length) { ov.classList.add("hidden"); return; }
+  const names = items.map((p) => p.split(/[\\/]/).pop());
+  setHtml($("shareModal"), `<h3>Send ${items.length} item${items.length === 1 ? "" : "s"} to…</h3>
+    <div class="files-box" style="margin-top:10px">${names.slice(0, 6).map((n) => `<div>${esc(n)}</div>`).join("")}${names.length > 6 ? `<div class="muted">and ${names.length - 6} more…</div>` : ""}</div>
+    ${pickList(S.devices || [], "data-share-to")}
+    <div class="row"><button class="btn" id="shareCancel">Cancel</button></div>`);
+  ov.classList.remove("hidden");
+  $("shareCancel").onclick = () => invoke("send_share", { peerId: null });
+}
+
+async function openSendText() {
+  const list = S?.devices || [];
+  let target = list.find((d) => d.id === selectedDevice) || (list.length === 1 ? list[0] : null);
+  let clip = "";
+  try { clip = await invoke("read_clipboard"); } catch (e) { /* no clipboard text */ }
+  const m = $("genericModal");
+  m.innerHTML = `<h3>Send text</h3>
+    <div class="muted small">It lands on the other device's clipboard. ${clip ? "Your copied text is filled in." : ""}</div>
+    <div class="field" style="margin-top:12px"><textarea class="textbox" id="textInput" maxlength="1000000" placeholder="Type or paste a link, a note, a code…"></textarea></div>
+    <div class="small muted" id="textTarget"></div>
+    ${target ? "" : pickList(list, "data-text-to")}
+    <div class="row"><button class="btn" id="textCancel">Cancel</button>${target ? `<button class="btn primary" id="textSend">Send to ${esc(target.name)}</button>` : ""}</div>`;
+  $("textInput").value = clip || "";
+  $("genericOverlay").classList.remove("hidden");
+  $("textInput").focus();
+  $("textCancel").onclick = () => $("genericOverlay").classList.add("hidden");
+  const go = async (id) => {
+    const text = $("textInput").value;
+    if (!text.trim()) { toast("Type something to send first."); return; }
+    try { await invoke("send_text", { peerId: id, address: null, text }); $("genericOverlay").classList.add("hidden"); }
+    catch (e) { toast(String(e)); }
+  };
+  if (target) $("textSend").onclick = () => go(target.id);
+  m.querySelectorAll("[data-text-to]").forEach((b) => b.addEventListener("click", () => go(b.dataset.textTo)));
+}
+
+function renderSync() {
+  const c = S.sync;
+  const body = $("syncBody");
+  if (!c) {
+    $("syncHint").textContent = "";
+    setHtml(body, `<div class="sync-row"><div class="sync-info"><div class="strong">Keep a folder copied to your phone or another PC</div>
+      <div class="muted small">New and changed files are copied whenever both devices are nearby. Nothing is deleted on either side.</div></div>
+      <div class="sync-actions"><button class="btn primary" id="syncSetup">Set up</button></div></div>`);
+    $("syncSetup").onclick = openSyncSetup;
+    return;
+  }
+  const st = c.status || {};
+  const state = c.paused ? "Paused"
+    : st.running != null ? "Copying new files…"
+    : st.error ? st.error
+    : !c.online ? `Waiting for ${c.device_name} to be nearby`
+    : st.last_ms ? `Up to date · checked ${ago(st.last_ms)}` : "Checking…";
+  $("syncHint").textContent = `${st.synced || 0} file${st.synced === 1 ? "" : "s"} copied so far`;
+  setHtml(body, `<div class="sync-row"><div class="sync-info"><div class="strong">${esc(c.name)} → ${esc(c.device_name)}</div>
+    <div class="muted small" title="${esc(c.folder)}">${esc(state)}</div></div>
+    <div class="sync-actions">
+      ${c.paused ? `<button class="btn primary" data-sync="resume">Resume</button>` : `<button class="btn" data-sync="pause">Pause</button>`}
+      ${c.paused ? "" : `<button class="btn" data-sync="now">Sync now</button>`}
+      <button class="btn danger" data-sync="stop">Stop syncing</button></div></div>`);
+}
+
+async function openSyncSetup() {
+  const folder = await invoke("pick_folder", { title: "Choose the folder to keep in sync" });
+  if (!folder) return;
+  const name = folder.split(/[\\/]/).pop();
+  const m = $("genericModal");
+  m.innerHTML = `<h3>Sync “${esc(name)}” to…</h3>
+    <div class="muted small">Pick the device that should always get a copy. It becomes a trusted device on this PC. On the other device, allow this PC to send without asking, or it will ask each time.</div>
+    ${pickList(S.devices || [], "data-sync-to")}
+    <div class="row"><button class="btn" id="syncCancel">Cancel</button></div>`;
+  $("genericOverlay").classList.remove("hidden");
+  $("syncCancel").onclick = () => $("genericOverlay").classList.add("hidden");
+  m.querySelectorAll("[data-sync-to]").forEach((b) => b.addEventListener("click", async () => {
+    const id = b.dataset.syncTo;
+    try {
+      const d = (S.devices || []).find((x) => x.id === id);
+      if (d && !d.trusted) await invoke("trust", { id, auto: false });
+      await invoke("sync_set", { folder, deviceId: id });
+      $("genericOverlay").classList.add("hidden");
+      toast(`Syncing ${name} to ${d?.name || "the device"}`);
+    } catch (e) { toast(String(e)); }
+  }));
 }
 
 // ---------- actions ----------
@@ -264,10 +388,18 @@ document.addEventListener("click", async (e) => {
     else if (b.dataset.resume) await invoke("resume", { id: b.dataset.resume });
     else if (b.dataset.open) await invoke("open_path", { path: b.dataset.open, select: false });
     else if (b.dataset.forget) { await invoke("forget", { id: b.dataset.forget }); }
+    else if (b.dataset.copy) { const h = (S.history || []).find((x) => x.id === b.dataset.copy); if (h?.text) { await invoke("copy_text", { text: h.text }); toast("Copied"); } }
+    else if (b.dataset.link) await invoke("open_link", { url: b.dataset.link });
+    else if (b.dataset.shareTo) await invoke("send_share", { peerId: b.dataset.shareTo });
+    else if (b.dataset.sync === "pause") await invoke("sync_pause", { paused: true });
+    else if (b.dataset.sync === "resume") await invoke("sync_pause", { paused: false });
+    else if (b.dataset.sync === "now") await invoke("sync_now");
+    else if (b.dataset.sync === "stop") { if (confirm("Stop syncing this folder? Files already copied stay where they are.")) await invoke("sync_stop"); }
   } catch (err) { toast(String(err)); }
 });
 
 $("pickFilesBtn").onclick = async () => { const p = await invoke("pick_files"); if (p.length) sendNow(p); };
+$("sendTextBtn").onclick = () => openSendText();
 $("pickFolderBtn").onclick = async () => { const p = await invoke("pick_folder", { title: "Choose a folder to send" }); if (p) sendNow([p]); };
 $("saveDirBtn").onclick = async () => {
   const p = await invoke("pick_folder", { title: "Save received files to" });
@@ -300,7 +432,9 @@ function renderSettings() {
     <div class="field"><label>Who can send you files</label>${seg("receive_mode", s.receive_mode, [["everyone", "Everyone"], ["trusted", "Trusted only"], ["off", "No one"]])}</div>
     <div class="field"><label>Save received files to</label><button class="chip" id="saveDir2">${esc(s.receive_dir)}</button></div>
     <div class="field"><label>Theme</label>${seg("theme", s.theme, [["system", "System"], ["light", "Light"], ["dark", "Dark"]])}</div>
-    <div class="field"><label>Trusted devices</label>${s.trusted.length ? s.trusted.map((t) => `<div class="trusted-row"><span>${esc(t.name)}</span><button class="btn small" data-forget="${esc(t.id)}">Forget</button></div>`).join("") : '<div class="muted small">None yet. Tick “Remember this device” when you accept a transfer.</div>'}</div>
+    <div class="field"><label>Trusted devices</label>${s.trusted.length ? s.trusted.map((t) => `<div class="trusted-row"><span>${esc(t.name)}</span>
+      <span class="right"><label class="switch" title="Accept files and text from this device without asking"><input type="checkbox" data-auto="${esc(t.id)}" ${t.auto_accept ? "checked" : ""}/> Accept without asking</label>
+      <button class="btn small" data-forget="${esc(t.id)}">Forget</button></span></div>`).join("") : '<div class="muted small">None yet. Tick “Remember this device” when you accept a transfer.</div>'}</div>
     <div class="field"><label>This PC</label><div class="mono">ID ${esc(S.me.short_id)} · port ${esc(S.me.port || "off")}<br/>${(S.me.addresses || []).map(esc).join("<br/>")}</div></div>
     <div class="muted small">Nearbox works without internet. Files go straight between your devices over an encrypted connection.</div>`;
   const nameInput = $("nameInput");
@@ -310,6 +444,7 @@ function renderSettings() {
     invoke("update_settings", { patch: { [key]: b.dataset.v } }).catch((e) => toast(String(e)));
   }));
   $("saveDir2").onclick = () => $("saveDirBtn").click();
+  drawer.querySelectorAll("[data-auto]").forEach((c) => c.addEventListener("change", () => invoke("set_auto_accept", { id: c.dataset.auto, on: c.checked }).catch((e) => toast(String(e)))));
   $("closeSettings").onclick = () => $("settingsOverlay").classList.add("hidden");
 }
 
@@ -413,7 +548,10 @@ listen("nb-finished", (e) => {
   const who = r.peer?.name || "the other device";
   const n = r.files?.length || 0;
   const k = r.outcome?.kind;
-  if (k === "completed") toast(r.direction === "send" ? `Sent ${n} file${n === 1 ? "" : "s"} to ${who}` : `Received ${n} file${n === 1 ? "" : "s"} from ${who}`);
+  if (r.kind === "sync" && r.direction === "send") return; // the sync panel shows it
+  if (k === "completed" && r.text != null && r.direction === "receive") toast(r.copied ? `Text from ${who} copied to your clipboard` : `Text from ${who} is in the list below`);
+  else if (k === "completed" && r.kind === "text") toast(`Text sent to ${who}`);
+  else if (k === "completed") toast(r.direction === "send" ? `Sent ${n} file${n === 1 ? "" : "s"} to ${who}` : `Received ${n} file${n === 1 ? "" : "s"} from ${who}`);
   else if (k === "declined" && r.direction === "send") toast(r.outcome.detail === "no_space" ? `${who} doesn't have enough space` : `${who} declined`);
   else if (k === "failed") toast(`Transfer with ${who} was interrupted. You can resume it from the list.`, 6000);
   else if (k === "partial") toast(`Some files didn't arrive intact. Try sending them again.`, 6000);

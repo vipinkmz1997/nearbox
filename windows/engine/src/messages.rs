@@ -47,6 +47,12 @@ pub enum Msg {
         files: Vec<WireFile>,
         #[serde(default)]
         dirs: Vec<String>,
+        /// A short text or copied clipboard, sent instead of (or with) files.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        text: Option<String>,
+        /// Folder sync: files go into this folder on the receiver, merged with what is there.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sync: Option<String>,
     },
     Accept {
         files: Vec<AcceptFile>,

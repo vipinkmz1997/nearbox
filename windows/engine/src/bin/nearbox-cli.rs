@@ -53,7 +53,7 @@ async fn main() {
             while let Some(ev) = rx.recv().await {
                 match ev {
                     Event::Offer(o) => {
-                        out(json!({"event":"offer","id":o.transfer_id,"from":o.peer,"sas":o.sas,"files":o.files.len(),"bytes":o.total_bytes,"have":o.already_have_bytes,"qr":o.qr_verified}));
+                        out(json!({"event":"offer","id":o.transfer_id,"from":o.peer,"sas":o.sas,"files":o.files.len(),"bytes":o.total_bytes,"have":o.already_have_bytes,"qr":o.qr_verified,"text":o.text,"sync":o.sync}));
                         let _ = o.responder.send(if decline { Decision::Decline } else { Decision::Accept });
                     }
                     Event::Progress(p) => {
@@ -99,6 +99,8 @@ async fn main() {
                 transfer_id: transfer_id.clone(),
                 files: sel.files,
                 empty_dirs: sel.empty_dirs,
+                text: arg(&args, "--text"),
+                sync: arg(&args, "--sync"),
             };
             let cancel_after: Option<u64> = arg(&args, "--cancel-after").and_then(|v| v.parse().ok());
             let pause_after: Option<u64> = arg(&args, "--pause-after").and_then(|v| v.parse().ok());

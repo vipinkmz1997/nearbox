@@ -11,6 +11,7 @@ use serde_json::{json, Value};
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Emitter, Manager, State, UserAttentionType, WindowEvent};
+use tauri_plugin_clipboard_manager::ClipboardExt;
 use tauri_plugin_dialog::DialogExt;
 
 struct TauriUi(AppHandle);
@@ -21,6 +22,17 @@ impl Ui for TauriUi {
     }
     fn attention(&self) {
         show_main(&self.0, true);
+    }
+    fn set_clipboard(&self, text: &str) -> bool {
+        self.0.clipboard().write_text(text.to_string()).is_ok()
+    }
+}
+
+/// Paths after `--send` (Explorer's "Send with Nearbox" passes the selected items).
+fn share_args(args: &[String]) -> Vec<PathBuf> {
+    match args.iter().position(|a| a == "--send") {
+        Some(i) => args[i + 1..].iter().filter(|a| !a.starts_with("--")).map(PathBuf::from).collect(),
+        None => vec![],
     }
 }
 
@@ -71,8 +83,75 @@ async fn send_paths(st: State<'_, AppState>, peer_id: Option<String>, address: O
 }
 
 #[tauri::command]
-async fn respond(st: State<'_, AppState>, id: String, accept: bool, remember: bool) -> Res<()> {
-    st.app.respond(&id, accept, remember);
+async fn respond(st: State<'_, AppState>, id: String, accept: bool, remember: bool, auto: Option<bool>) -> Res<()> {
+    st.app.respond_with(&id, accept, remember, auto.unwrap_or(false));
+    Ok(())
+}
+
+#[tauri::command]
+async fn send_text(st: State<'_, AppState>, peer_id: Option<String>, address: Option<String>, text: String) -> Res<String> {
+    st.app.send_text(peer_id, address, text)
+}
+
+#[tauri::command]
+async fn read_clipboard(app: AppHandle) -> Res<String> {
+    Ok(app.clipboard().read_text().unwrap_or_default())
+}
+
+#[tauri::command]
+async fn copy_text(app: AppHandle, text: String) -> Res<()> {
+    app.clipboard().write_text(text).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn set_auto_accept(st: State<'_, AppState>, id: String, on: bool) -> Res<()> {
+    st.app.set_auto_accept(&id, on);
+    Ok(())
+}
+
+#[tauri::command]
+async fn trust(st: State<'_, AppState>, id: String, auto: bool) -> Res<()> {
+    st.app.trust(&id, auto)
+}
+
+#[tauri::command]
+async fn send_share(st: State<'_, AppState>, peer_id: Option<String>) -> Res<Option<String>> {
+    st.app.send_share(peer_id)
+}
+
+#[tauri::command]
+async fn sync_set(st: State<'_, AppState>, folder: String, device_id: String) -> Res<()> {
+    st.app.set_sync(PathBuf::from(folder), &device_id)
+}
+
+#[tauri::command]
+async fn sync_pause(st: State<'_, AppState>, paused: bool) -> Res<()> {
+    st.app.pause_sync(paused);
+    Ok(())
+}
+
+#[tauri::command]
+async fn sync_stop(st: State<'_, AppState>) -> Res<()> {
+    st.app.stop_sync();
+    Ok(())
+}
+
+#[tauri::command]
+async fn sync_now(st: State<'_, AppState>) -> Res<()> {
+    st.app.sync_now();
+    Ok(())
+}
+
+/// Opens a link from received text in the default browser (http and https only).
+#[tauri::command]
+async fn open_link(url: String) -> Res<()> {
+    if !(url.starts_with("https://") || url.starts_with("http://")) || url.chars().any(|c| c.is_whitespace() || c == '"') {
+        return Err("That isn't a web link.".into());
+    }
+    #[cfg(windows)]
+    std::process::Command::new("rundll32").args(["url.dll,FileProtocolHandler", &url]).spawn().map_err(|e| e.to_string())?;
+    #[cfg(not(windows))]
+    std::process::Command::new("xdg-open").arg(&url).spawn().map_err(|e| e.to_string())?;
     Ok(())
 }
 
@@ -168,8 +247,17 @@ fn device_name() -> String {
 
 fn main() {
     tauri::Builder::default()
-        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| show_main(app, false)))
+        .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
+            show_main(app, false);
+            let paths = share_args(&args);
+            if !paths.is_empty() {
+                if let Some(st) = app.try_state::<AppState>() {
+                    st.app.queue_share(paths);
+                }
+            }
+        }))
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_clipboard_manager::init())
         .setup(|app| {
             let handle = app.handle().clone();
             let data_dir = app.path().app_data_dir()?;
@@ -177,6 +265,10 @@ fn main() {
             let opts = Options::new(data_dir, downloads.join("Nearbox"), device_name());
             let ui = Arc::new(TauriUi(handle.clone()));
             let core = tauri::async_runtime::block_on(App::start(opts, ui)).map_err(|e| -> Box<dyn std::error::Error> { e.into() })?;
+            let first = share_args(&std::env::args().collect::<Vec<_>>());
+            if !first.is_empty() {
+                core.queue_share(first);
+            }
             app.manage(AppState { app: core, hotspot: Mutex::new(None) });
 
             let open = MenuItem::with_id(app, "open", "Open Nearbox", true, None::<&str>)?;
@@ -220,7 +312,18 @@ fn main() {
             clear_history,
             open_path,
             hotspot_start,
-            hotspot_stop
+            hotspot_stop,
+            send_text,
+            read_clipboard,
+            copy_text,
+            set_auto_accept,
+            trust,
+            send_share,
+            sync_set,
+            sync_pause,
+            sync_stop,
+            sync_now,
+            open_link
         ])
         .run(tauri::generate_context!())
         .expect("error while running Nearbox");

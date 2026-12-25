@@ -8,12 +8,13 @@
     '<rect x="1" y="1" width="7" height="7" fill="none" stroke="#0b1220"/><rect x="21" y="1" width="7" height="7" fill="none" stroke="#0b1220"/><rect x="1" y="21" width="7" height="7" fill="none" stroke="#0b1220"/></svg>';
   const state = {
     me: { id: "ab".repeat(32), short_id: "abab-abab", name: "Vipin-PC", port: 53870, addresses: ["192.168.1.23"] },
-    settings: { name: "Vipin-PC", receive_dir: "C:\\Users\\Vipin\\Downloads\\Nearbox", receive_mode: "everyone", theme: scene.includes("dark") ? "dark" : "light", trusted: [{ id: "cd".repeat(32), name: "Pixel 8", dev: "android" }] },
+    settings: { name: "Vipin-PC", receive_dir: "C:\\Users\\Vipin\\Downloads\\Nearbox", receive_mode: "everyone", theme: scene.includes("dark") ? "dark" : "light", trusted: [{ id: "cd".repeat(32), name: "Pixel 8", dev: "android", auto_accept: true }] },
     devices: scene === "empty" ? [] : [
       { id: "cd".repeat(32), name: "Pixel 8", dev: "android", ip: "192.168.1.42", port: 53870, trusted: true, manual: false, receiving: true },
       { id: "ef".repeat(32), name: "Galaxy Tab S9", dev: "android", ip: "192.168.1.51", port: 53870, trusted: false, manual: false, receiving: true },
     ],
-    offers: scene.startsWith("offer") ? [{ id: "1".repeat(32), peer_id: "ef".repeat(32), peer_name: "Galaxy Tab S9", peer_dev: "android", peer_short_id: "efef-efef", sas: "482913", trusted: false, qr_verified: false, files: 14, bytes: 1834000000, have_bytes: 0, sample: ["Goa trip/IMG_2041.jpg", "Goa trip/IMG_2042.jpg", "Goa trip/VID_2043.mp4", "Goa trip/IMG_2044.jpg", "Goa trip/IMG_2045.jpg", "Goa trip/IMG_2046.jpg"], folders: ["Goa trip"] }] : [],
+    offers: scene === "offer-text" ? [{ id: "7".repeat(32), peer_id: "cd".repeat(32), peer_name: "Pixel 8", peer_dev: "android", peer_short_id: "cdcd-cdcd", sas: "000000", trusted: true, qr_verified: false, files: 0, bytes: 0, have_bytes: 0, sample: [], folders: [], text: "https://maps.app.goo.gl/abc123 meet here at 7", text_len: 45, sync: null }]
+      : scene.startsWith("offer") ? [{ id: "1".repeat(32), peer_id: "ef".repeat(32), peer_name: "Galaxy Tab S9", peer_dev: "android", peer_short_id: "efef-efef", sas: "482913", trusted: false, qr_verified: false, files: 14, bytes: 1834000000, have_bytes: 0, sample: ["Goa trip/IMG_2041.jpg", "Goa trip/IMG_2042.jpg", "Goa trip/VID_2043.mp4", "Goa trip/IMG_2044.jpg", "Goa trip/IMG_2045.jpg", "Goa trip/IMG_2046.jpg"], folders: ["Goa trip"], text: null, text_len: 0, sync: null }] : [],
     transfers: scene === "empty" ? [] : [
       { id: "2".repeat(32), direction: "send", peer_id: "cd".repeat(32), peer_name: "Pixel 8", peer_dev: "android", status: "transferring", sas: null, bytes_done: 1288000000, bytes_total: 2140000000, files_done: 2, files_total: 5, current_file: "Videos/Wedding 4K.mp4", speed_bps: 61400000 },
       { id: "3".repeat(32), direction: "send", peer_id: "ef".repeat(32), peer_name: "Galaxy Tab S9", peer_dev: "android", status: "waiting", sas: "107365", bytes_done: 0, bytes_total: 52000000, files_done: 0, files_total: 3, current_file: "", speed_bps: 0 },
@@ -21,14 +22,18 @@
     history: scene === "empty" ? [] : [
       { id: "4".repeat(32), direction: "receive", peer_id: "cd".repeat(32), peer_name: "Pixel 8", peer_dev: "android", files: 23, bytes: 412000000, outcome: "completed", detail: null, time_ms: now - 5 * 60000, names: ["Camera/IMG_1024.jpg", "Camera/IMG_1025.jpg"], folder: "C:\\Users\\Vipin\\Downloads\\Nearbox", paths: [], addr: null, resumable: false },
       { id: "5".repeat(32), direction: "send", peer_id: "cd".repeat(32), peer_name: "Pixel 8", peer_dev: "android", files: 1, bytes: 98000000, outcome: "paused", detail: null, time_ms: now - 40 * 60000, names: [], folder: null, paths: ["C:\\x.apk"], addr: "192.168.1.42:53870", resumable: true },
+      { id: "8".repeat(32), direction: "receive", peer_id: "cd".repeat(32), peer_name: "Pixel 8", peer_dev: "android", files: 0, bytes: 0, outcome: "completed", detail: null, time_ms: now - 9 * 60000, names: [], folder: null, paths: [], addr: null, resumable: false, text: "https://example.com/menu for tonight", sync: null },
       { id: "6".repeat(32), direction: "send", peer_id: "ef".repeat(32), peer_name: "Galaxy Tab S9", peer_dev: "android", files: 2, bytes: 5300000, outcome: "completed", detail: null, time_ms: now - 26 * 3600000, names: ["Invoice March.pdf", "Notes.docx"], folder: null, paths: [], addr: null, resumable: false },
     ],
     pair: { link: "nearbox://pair?v=1", svg: qr },
+    share: scene === "share" ? ["C:\\Users\\Vipin\\Pictures\\Goa\\IMG_2041.jpg", "C:\\Users\\Vipin\\Pictures\\Goa\\IMG_2042.jpg", "C:\\Users\\Vipin\\Documents\\Trip plan.pdf"] : [],
+    sync: scene === "empty" ? null : { folder: "C:\\Users\\Vipin\\Pictures\\Camera", name: "Camera", device_id: "cd".repeat(32), device_name: "Pixel 8", paused: scene === "sync-paused", online: true,
+      status: { running: null, last_ms: now - 2 * 60000, last_files: 4, synced: 1284, error: null } },
     hotspot: null, hotspot_supported: true,
   };
   const handlers = {};
   window.__TAURI__ = {
-    core: { invoke: async (cmd) => (cmd === "get_state" ? JSON.parse(JSON.stringify(state)) : cmd === "pick_files" ? [] : null) },
+    core: { invoke: async (cmd) => (cmd === "get_state" ? JSON.parse(JSON.stringify(state)) : cmd === "pick_files" ? [] : cmd === "read_clipboard" ? "https://example.com/copied-link" : null) },
     event: { listen: async (name, fn) => { (handlers[name] ||= []).push(fn); return () => {}; } },
   };
   // Lets tests fire backend events, e.g. __emit("nb-progress", {...}).

@@ -29,6 +29,8 @@ pub struct SendRequest {
     pub transfer_id: String,
     pub files: Vec<SendItem>,
     pub empty_dirs: Vec<String>,
+    pub text: Option<String>,
+    pub sync: Option<String>,
 }
 
 pub fn new_transfer_id() -> String {
@@ -58,6 +60,7 @@ pub async fn send(identity: &Identity, local: &LocalInfo, req: SendRequest, tx: 
         bytes_total: total,
         bytes_transferred: meter.bytes_done,
         elapsed_ms: meter.elapsed_ms(),
+        text: None,
     }
 }
 
@@ -164,6 +167,8 @@ async fn run(
             id: req.transfer_id.clone(),
             files: req.files.iter().map(|f| WireFile { p: f.rel.clone(), s: f.size, m: f.mtime_ms }).collect(),
             dirs: req.empty_dirs.clone(),
+            text: req.text.clone(),
+            sync: req.sync.clone(),
         },
     )
     .await?;

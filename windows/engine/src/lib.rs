@@ -103,6 +103,10 @@ pub struct IncomingOffer {
     pub empty_dirs: usize,
     pub total_bytes: u64,
     pub already_have_bytes: u64,
+    /// Text or clipboard sent with the offer.
+    pub text: Option<String>,
+    /// Folder sync label (top folder name the files share).
+    pub sync: Option<String>,
     pub responder: oneshot::Sender<Decision>,
 }
 
@@ -157,7 +161,12 @@ pub struct TransferReport {
     pub bytes_total: u64,
     pub bytes_transferred: u64,
     pub elapsed_ms: u64,
+    /// Receive side: the text that came with the transfer.
+    pub text: Option<String>,
 }
+
+/// Longest text accepted in one offer.
+pub const MAX_TEXT: usize = 1 << 20;
 
 /// Events the engine reports to the app.
 pub enum Event {

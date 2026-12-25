@@ -71,6 +71,14 @@ object Picks {
         return PickedItem(uri.toString(), relPrefix + n, size, mtime)
     }
 
+    /** The display name of a picked folder. */
+    fun treeName(ctx: Context, tree: Uri): String = runCatching {
+        ctx.contentResolver.query(
+            DocumentsContract.buildDocumentUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree)),
+            arrayOf(DocumentsContract.Document.COLUMN_DISPLAY_NAME), null, null, null,
+        )?.use { if (it.moveToFirst()) it.getString(0) else null }
+    }.getOrNull()?.replace('/', '_')?.takeIf { it.isNotBlank() } ?: "Folder"
+
     /** Every file inside a picked folder, keeping the folder's structure. */
     fun walkTree(ctx: Context, tree: Uri): Pair<List<PickedItem>, List<String>> {
         val cr = ctx.contentResolver
