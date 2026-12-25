@@ -436,6 +436,7 @@ function renderSettings() {
       <span class="right"><label class="switch" title="Accept files and text from this device without asking"><input type="checkbox" data-auto="${esc(t.id)}" ${t.auto_accept ? "checked" : ""}/> Accept without asking</label>
       <button class="btn small" data-forget="${esc(t.id)}">Forget</button></span></div>`).join("") : '<div class="muted small">None yet. Tick “Remember this device” when you accept a transfer.</div>'}</div>
     <div class="field"><label>This PC</label><div class="mono">ID ${esc(S.me.short_id)} · port ${esc(S.me.port || "off")}<br/>${(S.me.addresses || []).map(esc).join("<br/>")}</div></div>
+    <div class="field"><label>About</label><div class="small">Nearbox ${esc(S.app?.version || "")}${S.app?.built ? " · built " + esc(new Date(S.app.built * 1000).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })) : ""}</div></div>
     <div class="muted small">Nearbox works without internet. Files go straight between your devices over an encrypted connection.</div>`;
   const nameInput = $("nameInput");
   nameInput.addEventListener("change", () => invoke("update_settings", { patch: { name: nameInput.value } }).catch((e) => toast(String(e))));

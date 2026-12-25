@@ -30,6 +30,7 @@
     sync: scene === "empty" ? null : { folder: "C:\\Users\\Vipin\\Pictures\\Camera", name: "Camera", device_id: "cd".repeat(32), device_name: "Pixel 8", paused: scene === "sync-paused", online: true,
       status: { running: null, last_ms: now - 2 * 60000, last_files: 4, synced: 1284, error: null } },
     hotspot: null, hotspot_supported: true,
+    app: { version: "0.2.0", built: Math.floor(now / 1000) - 3600 },
   };
   const handlers = {};
   window.__TAURI__ = {

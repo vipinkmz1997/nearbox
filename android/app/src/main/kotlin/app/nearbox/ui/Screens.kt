@@ -719,6 +719,10 @@ private fun SettingsSheet(engine: Engine) {
         Text("Received files are saved in Downloads/Nearbox. Nearbox works without internet; files go straight between your devices over an encrypted connection.",
             style = MaterialTheme.typography.bodySmall, color = LocalExtra.current.muted)
         Text("This phone: ${engine.identity.shortId}", style = MaterialTheme.typography.bodySmall, color = LocalExtra.current.muted, fontFamily = FontFamily.Monospace)
+        Spacer(Modifier.height(6.dp))
+        Text("Nearbox ${app.nearbox.BuildConfig.VERSION_NAME} · built " +
+            java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.MEDIUM, java.text.DateFormat.SHORT).format(java.util.Date(app.nearbox.BuildConfig.BUILD_TIME)),
+            style = MaterialTheme.typography.bodySmall, color = LocalExtra.current.muted)
     }
 }
 

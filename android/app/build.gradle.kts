@@ -14,6 +14,8 @@ android {
         targetSdk = 35
         versionCode = (System.getenv("NEARBOX_VERSION_CODE") ?: "1").toInt()
         versionName = System.getenv("NEARBOX_VERSION_NAME") ?: "0.2.0"
+        // Shown in Settings next to the version.
+        buildConfigField("long", "BUILD_TIME", "${System.currentTimeMillis()}L")
     }
 
     signingConfigs {
@@ -44,7 +46,7 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
     kotlinOptions { jvmTarget = "17" }
-    buildFeatures { compose = true }
+    buildFeatures { compose = true; buildConfig = true }
     packaging { resources { excludes += setOf("/META-INF/{AL2.0,LGPL2.1}", "/META-INF/versions/9/OSGI-INF/MANIFEST.MF") } }
     dependenciesInfo { includeInApk = false; includeInBundle = false }
 }

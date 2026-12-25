@@ -55,13 +55,17 @@ struct AppState {
 type Res<T> = Result<T, String>;
 
 #[tauri::command]
-async fn get_state(st: State<'_, AppState>) -> Res<Value> {
+async fn get_state(app: AppHandle, st: State<'_, AppState>) -> Res<Value> {
     let a = &st.app;
     let link = a.pair_link(None);
     let mut v = a.snapshot();
     v["pair"] = json!({ "link": link, "svg": a.qr_svg(&link) });
     v["hotspot"] = st.hotspot.lock().unwrap().as_ref().map(|h| h.info()).unwrap_or(Value::Null);
     v["hotspot_supported"] = json!(hotspot::SUPPORTED);
+    v["app"] = json!({
+        "version": app.package_info().version.to_string(),
+        "built": env!("NEARBOX_BUILD_TIME").parse::<u64>().unwrap_or(0),
+    });
     Ok(v)
 }
 

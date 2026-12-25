@@ -132,17 +132,22 @@ jobs:
         run: |
           if [ -n "$KEYSTORE_B64" ]; then
             echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/nearbox.jks"
-            echo "NEARBOX_KEYSTORE_PASSWORD=$KEYSTORE_PASSWORD" >> "$GITHUB_ENV"
+            PW="$KEYSTORE_PASSWORD"
             echo "::notice::Signing with the repository's Nearbox key"
           else
             keytool -genkeypair -v -keystore "$RUNNER_TEMP/nearbox.jks" -alias nearbox -keyalg EC -groupname secp256r1 \
               -sigalg SHA256withECDSA -validity 10000 -storepass nearbox-build -keypass nearbox-build \
               -dname "CN=Nearbox" > /dev/null 2>&1
-            echo "NEARBOX_KEYSTORE_PASSWORD=nearbox-build" >> "$GITHUB_ENV"
+            PW=nearbox-build
             echo "::warning::No NEARBOX_KEYSTORE_B64 secret: this APK has a one-off signing key"
           fi
           echo "NEARBOX_KEYSTORE=$RUNNER_TEMP/nearbox.jks" >> "$GITHUB_ENV"
+          echo "NEARBOX_KEYSTORE_PASSWORD=$PW" >> "$GITHUB_ENV"
           echo "NEARBOX_VERSION_CODE=$GITHUB_RUN_NUMBER" >> "$GITHUB_ENV"
+          echo "NEARBOX_VERSION_NAME=$(jq -r .version windows/src-tauri/tauri.conf.json)" >> "$GITHUB_ENV"
+          # A key made on Windows may carry another alias than "nearbox": use the one it has.
+          ALIAS=$(keytool -list -keystore "$RUNNER_TEMP/nearbox.jks" -storepass "$PW" 2>/dev/null | grep -iE "PrivateKeyEntry" | head -1 | cut -d, -f1)
+          if [ -n "$ALIAS" ]; then echo "NEARBOX_KEY_ALIAS=$ALIAS" >> "$GITHUB_ENV"; else echo "::error::Can't read the signing key: check NEARBOX_KEYSTORE_PASSWORD"; fi
       - name: Build APK
         working-directory: android
         run: |
