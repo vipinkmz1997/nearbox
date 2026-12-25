@@ -26,9 +26,13 @@
     pair: { link: "nearbox://pair?v=1", svg: qr },
     hotspot: null, hotspot_supported: true,
   };
+  const handlers = {};
   window.__TAURI__ = {
     core: { invoke: async (cmd) => (cmd === "get_state" ? JSON.parse(JSON.stringify(state)) : cmd === "pick_files" ? [] : null) },
-    event: { listen: async () => () => {} },
+    event: { listen: async (name, fn) => { (handlers[name] ||= []).push(fn); return () => {}; } },
   };
+  // Lets tests fire backend events, e.g. __emit("nb-progress", {...}).
+  window.__emit = (name, payload) => (handlers[name] || []).forEach((fn) => fn({ payload }));
+  window.__STATE__ = state;
   window.__SCENE__ = scene;
 })();

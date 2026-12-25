@@ -21,5 +21,38 @@ await p.waitForTimeout(400);
 await p.click("#settingsBtn");
 await p.waitForTimeout(400);
 await p.screenshot({ path: `${out}/windows-settings.png` });
+
+// Regression check: progress and state updates must update rows in place, not
+// rebuild them (rebuilding replays the entrance animation, which blinks).
+{
+  const t = await ctx.newPage();
+  await t.goto(`file://${page}?scene=home`);
+  await t.waitForTimeout(800);
+  const result = await t.evaluate(async () => {
+    const id = "2".repeat(32);
+    const row = document.getElementById("t-" + id);
+    const dev = document.querySelector(".device");
+    const hist = document.querySelector(".hist");
+    for (let i = 1; i <= 20; i++) {
+      window.__emit("nb-progress", { id, bytes_done: 1288000000 + i * 4000000, speed_bps: 61400000 + i });
+      if (i % 5 === 3) window.__emit("nb-state", { state: JSON.parse(JSON.stringify(window.__STATE__)) });
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    const now = document.getElementById("t-" + id);
+    const running = [...document.querySelectorAll(".transfer, .device")]
+      .flatMap((el) => el.getAnimations()).filter((a) => a.playState === "running" && a.animationName === "pop").length;
+    return {
+      sameRow: row === now, sameDevice: dev === document.querySelector(".device"),
+      sameHistory: hist === document.querySelector(".hist"), runningPop: running,
+      text: now?.querySelector(".t-sub")?.textContent || "",
+    };
+  });
+  console.log("flicker check:", JSON.stringify(result));
+  if (!result.sameRow || !result.sameDevice || !result.sameHistory || result.runningPop || !result.text.includes("1.37 GB")) {
+    console.error("::error::Windows UI redraws rows on progress updates (blinking)");
+    process.exit(1);
+  }
+  await t.close();
+}
 await browser.close();
 console.log("screenshots in", out);

@@ -73,7 +73,7 @@ function renderTop() {
   $("recvMode").textContent = mode === "off" ? "Receiving is off" : "";
   $("saveDirBtn").textContent = S.settings.receive_dir;
   $("saveDirBtn").title = S.settings.receive_dir;
-  $("qr").innerHTML = S.pair?.svg || "";
+  setHtml($("qr"), S.pair?.svg || "");
 }
 
 function renderDevices() {
@@ -82,18 +82,18 @@ function renderDevices() {
   if (selectedDevice && !list.some((d) => d.id === selectedDevice)) selectedDevice = null;
   if (!selectedDevice && list.length === 1) selectedDevice = list[0].id;
   if (!list.length) {
-    el.innerHTML = `<div class="empty"><div class="radar"><span></span><span></span><span></span><i></i></div>
+    setHtml(el, `<div class="empty"><div class="radar"><span></span><span></span><span></span><i></i></div>
       <div><div class="strong" style="color:var(--text)">Looking for devices…</div>
-      <div class="small">Open Nearbox on your phone. Both need to be on the same Wi-Fi, or use “Connect directly”.</div></div></div>`;
+      <div class="small">Open Nearbox on your phone. Both need to be on the same Wi-Fi, or use “Connect directly”.</div></div></div>`);
   } else {
-    el.innerHTML = list.map((d) => `
+    const changed = setHtml(el, list.map((d) => `
       <div class="device ${d.id === selectedDevice ? "selected" : ""}" data-id="${esc(d.id)}" title="${esc(d.ip)}">
         ${d.trusted ? '<span class="badge">TRUSTED</span>' : ""}
         <div class="avatar">${d.dev === "android" ? ICONS.android : ICONS.pc}</div>
         <div class="name">${esc(d.name)}</div>
         <div class="sub">${d.receiving ? '<span class="dot"></span> Ready' : '<span class="dot off"></span> Not receiving'}</div>
-      </div>`).join("");
-    el.querySelectorAll(".device").forEach((c) => c.addEventListener("click", () => {
+      </div>`).join(""));
+    if (changed) el.querySelectorAll(".device").forEach((c) => c.addEventListener("click", () => {
       selectedDevice = c.dataset.id;
       renderDevices();
       if (pendingPaths.length) sendNow(pendingPaths);
@@ -104,9 +104,9 @@ function renderDevices() {
   $("dropSub").textContent = dev ? "Drop files or folders here, or choose them." : list.length ? "Pick a device above, then drop anything here." : "Nearby devices will appear above.";
 }
 
-function transferRow(t) {
+function transferParts(t) {
   const send = t.direction === "send";
-  const pct = t.bytes_total ? Math.min(100, (100 * t.bytes_done) / t.bytes_total) : t.status === "transferring" ? 0 : 0;
+  const pct = t.bytes_total ? Math.min(100, (100 * t.bytes_done) / t.bytes_total) : 0;
   let title, sub;
   if (t.status === "connecting") { title = `Connecting to ${t.peer_name}…`; sub = `${t.files_total} file${t.files_total === 1 ? "" : "s"} · ${fmtBytes(t.bytes_total)}`; }
   else if (t.status === "waiting") { title = `Waiting for ${t.peer_name} to accept`; sub = `Code <span class="code">${esc(code(t.sas))}</span> should match the other screen`; }
@@ -115,28 +115,60 @@ function transferRow(t) {
     const left = t.bytes_total - t.bytes_done;
     sub = [esc(t.current_file || ""), `${fmtBytes(t.bytes_done)} of ${fmtBytes(t.bytes_total)}`, fmtSpeed(t.speed_bps), fmtEta(left, t.speed_bps)].filter(Boolean).join(" · ");
   }
-  return `<div class="transfer" id="t-${esc(t.id)}">
-    <div class="t-icon ${send ? "" : "recv"}">${send ? ICONS.up : ICONS.down}</div>
+  const actions = `${t.status === "transferring" ? `<button class="btn small" data-pause="${esc(t.id)}">Pause</button>` : ""}
+      <button class="btn small danger" data-cancel="${esc(t.id)}">Cancel</button>`;
+  return { send, pct, title, sub, actions };
+}
+
+// Builds a new row. Rows are then updated in place (patchTransferRow) so the
+// entrance animation plays once and progress updates never redraw the row.
+function createTransferRow(t) {
+  const p = transferParts(t);
+  const row = document.createElement("div");
+  row.className = "transfer";
+  row.id = "t-" + t.id;
+  row.innerHTML = `
+    <div class="t-icon ${p.send ? "" : "recv"}">${p.send ? ICONS.up : ICONS.down}</div>
     <div style="min-width:0">
-      <div class="t-title">${esc(title)}</div>
-      <div class="bar"><div style="width:${pct.toFixed(1)}%"></div></div>
-      <div class="t-sub">${t.status === "waiting" ? sub : sub}</div>
+      <div class="t-title"></div>
+      <div class="bar"><div></div></div>
+      <div class="t-sub"></div>
     </div>
-    <div class="t-actions">
-      ${t.status === "transferring" ? `<button class="btn small" data-pause="${esc(t.id)}">Pause</button>` : ""}
-      <button class="btn small danger" data-cancel="${esc(t.id)}">Cancel</button>
-    </div></div>`;
+    <div class="t-actions"></div>`;
+  patchTransferRow(row, t);
+  return row;
+}
+
+function patchTransferRow(row, t) {
+  const p = transferParts(t);
+  const title = row.querySelector(".t-title");
+  if (title.textContent !== p.title) title.textContent = p.title;
+  const bar = row.querySelector(".bar > div");
+  const w = p.pct.toFixed(1) + "%";
+  if (bar.style.width !== w) bar.style.width = w;
+  const sub = row.querySelector(".t-sub");
+  if (sub.dataset.key !== p.sub) { sub.dataset.key = p.sub; sub.innerHTML = p.sub; }
+  const acts = row.querySelector(".t-actions");
+  if (acts.dataset.key !== p.actions) { acts.dataset.key = p.actions; acts.innerHTML = p.actions; }
 }
 
 function renderTransfers() {
   const list = (S.transfers || []).slice().sort((a, b) => a.id.localeCompare(b.id));
-  $("transfers").innerHTML = list.map(transferRow).join("");
+  const box = $("transfers");
+  const keep = new Set(list.map((t) => "t-" + t.id));
+  [...box.children].forEach((el) => { if (!keep.has(el.id)) el.remove(); });
+  list.forEach((t, i) => {
+    let row = document.getElementById("t-" + t.id);
+    if (row) patchTransferRow(row, t);
+    else row = createTransferRow(t);
+    if (box.children[i] !== row) box.insertBefore(row, box.children[i] || null);
+  });
   const hist = S.history || [];
   if (!hist.length && !list.length) {
-    $("history").innerHTML = `<div class="hist-empty">Nothing yet. Files you send and receive will show up here.</div>`;
+    setHtml($("history"), `<div class="hist-empty">Nothing yet. Files you send and receive will show up here.</div>`);
     return;
   }
-  $("history").innerHTML = hist.slice(0, 30).map((h) => {
+  setHtml($("history"), hist.slice(0, 30).map((h) => {
     const send = h.direction === "send";
     const pill = {
       completed: ["ok", send ? "Sent" : "Received"], partial: ["warn", "Some files failed"], declined: ["bad", h.detail === "no_space" ? "Not enough space" : "Declined"],
@@ -152,7 +184,16 @@ function renderTransfers() {
         <div class="t-sub">${send ? "To" : "From"} ${esc(h.peer_name)} · ${fmtBytes(h.bytes)} · ${ago(h.time_ms)}</div></div>
       <span class="pill ${pill[0]}">${esc(pill[1])}</span>
       <div class="t-actions">${actions.join("")}</div></div>`;
-  }).join("");
+  }).join(""));
+}
+
+// Replaces an element's content only when it actually changed, so periodic
+// state updates don't redraw (and re-animate) what is already on screen.
+function setHtml(el, html) {
+  if (el.dataset.html === html) return false;
+  el.dataset.html = html;
+  el.innerHTML = html;
+  return true;
 }
 
 function renderOffer() {
@@ -364,7 +405,7 @@ listen("nb-progress", (e) => {
   const i = (S.transfers || []).findIndex((x) => x.id === t.id);
   if (i >= 0) S.transfers[i] = Object.assign(S.transfers[i], t);
   const row = document.getElementById("t-" + t.id);
-  if (row) row.outerHTML = transferRow(S.transfers[i] || t);
+  if (row && i >= 0) patchTransferRow(row, S.transfers[i]);
   else renderTransfers();
 });
 listen("nb-finished", (e) => {
