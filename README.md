@@ -9,10 +9,10 @@ no cloud, no account: files go straight from one device to the other over Wi-Fi,
 
 ## Download
 
-Every push to `main` builds both apps in GitHub Actions: open **Actions → build** (newest green
-run) and download the artifacts **nearbox-windows** (`Nearbox_x.y.z_x64-setup.exe`) and
-**nearbox-android** (`Nearbox.apk`). Pushing a `v*` tag also creates a draft GitHub release
-with both files.
+The newest builds are always in the [`downloads`](downloads) folder: `Nearbox-Setup.exe`
+(Windows) and `Nearbox.apk` (Android). Every push to `main` rebuilds and tests both apps in
+GitHub Actions and updates that folder once everything passes. Pushing a `v*` tag also creates
+a draft GitHub release with both files.
 
 - How to install and what to try first: [`docs/testing-guide.md`](docs/testing-guide.md)
 - What's done, what's tested, what's next: [`docs/progress.md`](docs/progress.md)

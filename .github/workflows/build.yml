@@ -205,6 +205,51 @@ jobs:
           git add . && git commit -qm "Android screenshots for ${GITHUB_SHA::7}" || exit 0
           git push -qf "https://x-access-token:${{ github.token }}@github.com/${GITHUB_REPOSITORY}.git" android-preview
 
+  publish-downloads:
+    name: Update the downloads folder
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [engine-tests, windows, android]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - uses: actions/download-artifact@v4
+        with:
+          path: /tmp/dist
+      - name: Commit the latest installer and APK to downloads/
+        run: |
+          git fetch -q origin main
+          if [ "$(git rev-parse origin/main)" != "$GITHUB_SHA" ]; then
+            echo "A newer commit is on main; its build will update downloads/."; exit 0
+          fi
+          mkdir -p downloads
+          cp /tmp/dist/nearbox-android/Nearbox.apk downloads/Nearbox.apk
+          cp /tmp/dist/nearbox-windows/*-setup.exe downloads/Nearbox-Setup.exe
+          APK_SHA=$(sha256sum downloads/Nearbox.apk | cut -d' ' -f1)
+          EXE_SHA=$(sha256sum downloads/Nearbox-Setup.exe | cut -d' ' -f1)
+          APK_MB=$(du -m downloads/Nearbox.apk | cut -f1)
+          EXE_MB=$(du -m downloads/Nearbox-Setup.exe | cut -f1)
+          cat > downloads/README.md <<MD
+          # Latest Nearbox builds
+
+          Built automatically from commit \`${GITHUB_SHA::7}\` on $(date -u '+%Y-%m-%d %H:%M UTC'), after all tests passed.
+
+          | File | For | Size | SHA-256 |
+          |---|---|---|---|
+          | [Nearbox-Setup.exe](Nearbox-Setup.exe) | Windows 10 (21H2+) / 11, 64-bit | ${EXE_MB} MB | \`${EXE_SHA}\` |
+          | [Nearbox.apk](Nearbox.apk) | Android 10 and newer | ${APK_MB} MB | \`${APK_SHA}\` |
+
+          Open a file above and press the download button (or "View raw"). How to install and what
+          to try first: [docs/testing-guide.md](../docs/testing-guide.md).
+          MD
+          sed -i 's/^          //' downloads/README.md
+          git config user.name "nearbox-ci" && git config user.email "ci@nearbox.invalid"
+          git add downloads
+          git diff --cached --quiet && exit 0
+          git commit -qm "Update downloads to ${GITHUB_SHA::7} [skip ci]"
+          git push -q origin HEAD:main
+
   release:
     name: Publish release
     if: startsWith(github.ref, 'refs/tags/v')

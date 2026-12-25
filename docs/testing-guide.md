@@ -7,9 +7,8 @@ About 15 minutes. You need: a Windows 10 (21H2+) or 11 PC, an Android 10+ phone,
 
 **Windows**
 
-1. On GitHub, open the repository's **Actions** tab, click the newest green **build** run on
-   `main`, and download the artifact **nearbox-windows** (a zip). Inside is
-   `Nearbox_0.1.0_x64-setup.exe`. (You need to be signed in to GitHub to download artifacts.)
+1. In the repository, open the **downloads** folder and download `Nearbox-Setup.exe`
+   (open it, then press the download button). The folder always holds the newest build.
 2. Run it. Windows SmartScreen will say it doesn't recognise the app, because the build isn't
    code-signed (a certificate costs money): click **More info → Run anyway**.
 3. The installer asks for administrator permission once. It uses it to install for all users
@@ -17,8 +16,8 @@ About 15 minutes. You need: a Windows 10 (21H2+) or 11 PC, an Android 10+ phone,
 
 **Android**
 
-1. From the same run, download **nearbox-android**, unzip it and copy `Nearbox.apk` to the
-   phone (or download it on the phone directly), then open it.
+1. From the same **downloads** folder, download `Nearbox.apk` (easiest on the phone itself, in
+   its browser), then open it.
 2. Allow "Install unknown apps" for your browser or Files app when Android asks.
 3. Open Nearbox and allow notifications (used for incoming files and progress).
 
