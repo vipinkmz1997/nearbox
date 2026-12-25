@@ -106,6 +106,8 @@ h1 {
 .dl-text { display: flex; flex-direction: column; line-height: 1.25; }
 .dl-title { font-weight: 600; font-size: 1.02rem; }
 .dl-meta { font-size: 0.82rem; opacity: 0.78; }
+.version { margin: 8px 0 0; font-size: 0.88rem; color: var(--ink-2); display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.version-tag { font-weight: 600; color: var(--ink); padding: 2px 10px; border-radius: 999px; border: 1px solid currentColor; font-variant-numeric: tabular-nums; }
 .build { font-size: 0.88rem; color: var(--ink-2); margin: 18px 0 0; max-width: var(--measure); }
 .build a { color: var(--ink); }
 

@@ -245,10 +245,11 @@ jobs:
           EXE_SHA=$(sha256sum downloads/Nearbox-Setup.exe | cut -d' ' -f1)
           APK_MB=$(du -m downloads/Nearbox.apk | cut -f1)
           EXE_MB=$(du -m downloads/Nearbox-Setup.exe | cut -f1)
+          VERSION=$(jq -r .version windows/src-tauri/tauri.conf.json)
           cat > downloads/README.md <<MD
           # Latest Nearbox builds
 
-          Updated on $(date -u '+%Y-%m-%d'), after all tests passed.
+          Version ${VERSION}. Updated on $(date -u '+%Y-%m-%d at %H:%M') UTC, after all tests passed.
 
           | File | For | Size | SHA-256 |
           |---|---|---|---|

@@ -28,12 +28,16 @@
   fetch(`${RAW}README.md`, { cache: "no-cache" })
     .then((r) => (r.ok ? r.text() : Promise.reject()))
     .then((md) => {
-      const m = md.match(/on (\d{4}-\d{2}-\d{2})/);
+      const v = md.match(/Version (\d+\.\d+\.\d+)/);
+      if (v) document.getElementById("versionNum").textContent = v[1];
+      // "Updated on 2026-12-25 at 05:15 UTC" (older builds only give the day).
+      const m = md.match(/on (\d{4}-\d{2}-\d{2})(?: at (\d{2}:\d{2}) UTC)?/);
       if (m) {
-        const date = new Date(`${m[1]}T00:00:00Z`).toLocaleDateString(undefined, {
-          day: "numeric", month: "long", year: "numeric", timeZone: "UTC",
-        });
-        document.getElementById("build").textContent = `Free to use. Latest version from ${date}, tested before it went up.`;
+        const when = new Date(`${m[1]}T${m[2] || "00:00"}:00Z`);
+        const day = when.toLocaleDateString(undefined, { day: "numeric", month: "long", year: "numeric", timeZone: m[2] ? undefined : "UTC" });
+        const time = m[2] ? when.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" }) : "";
+        document.getElementById("versionDate").textContent = `Updated ${day}${time ? ", " + time : ""}`;
+        document.getElementById("versionDate").title = m[2] ? `${m[1]} ${m[2]} UTC` : m[1];
       }
       for (const name of ["Nearbox-Setup.exe", "Nearbox.apk"]) {
         const esc = name.replace(/[.]/g, "\\.");
