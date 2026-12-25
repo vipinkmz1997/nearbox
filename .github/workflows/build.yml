@@ -3,6 +3,8 @@ on:
   push:
     branches: [main]
     tags: ["v*"]
+    # The website has its own workflow (pages.yml); editing it doesn't need an app rebuild.
+    paths-ignore: ["site/**", ".github/workflows/pages.yml"]
   pull_request:
   workflow_dispatch:
 

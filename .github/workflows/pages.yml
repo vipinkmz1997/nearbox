@@ -1,0 +1,32 @@
+name: pages
+# Publishes the site/ folder to the gh-pages branch, which GitHub Pages serves at
+# https://vipinkmz1997.github.io/nearbox/. The download buttons point at downloads/ on main,
+# so new app builds show up on the site without republishing it.
+on:
+  push:
+    branches: [main]
+    paths: ["site/**", ".github/workflows/pages.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Push site/ to gh-pages
+        working-directory: site
+        run: |
+          touch .nojekyll
+          git init -q -b gh-pages
+          git config user.name "nearbox-ci"
+          git config user.email "nearbox-ci@users.noreply.github.com"
+          git add -A
+          git commit -q -m "Publish site from ${GITHUB_SHA::7}"
+          git push -f "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" gh-pages
