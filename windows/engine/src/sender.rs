@@ -228,7 +228,7 @@ async fn run(
                     }
                 }
             }
-            write_msg(&mut wr, &Msg::File { i, o: offset }).await?;
+            stall(write_msg(&mut wr, &Msg::File { i, o: offset })).await?;
             meter.skip(offset);
             let mut left = item.size - offset;
             if left > 0 {
@@ -243,17 +243,17 @@ async fn run(
                         return Err(Error::Protocol(format!("{} got shorter while sending", item.rel)));
                     }
                     hasher.update(&buf[..n]);
-                    write_data(&mut wr, &buf[..n]).await?;
+                    stall(write_data(&mut wr, &buf[..n])).await?;
                     left -= n as u64;
                     meter.add(n as u64);
                     check(control, &mut peer_msgs, &mut early)?;
                 }
             }
-            write_msg(&mut wr, &Msg::End { i, h: hasher.hex() }).await?;
+            stall(write_msg(&mut wr, &Msg::End { i, h: hasher.hex() })).await?;
             meter.files_done += 1;
             meter.maybe_emit(true);
         }
-        write_msg(&mut wr, &Msg::Fin).await?;
+        stall(write_msg(&mut wr, &Msg::Fin)).await?;
         // Wait for the receiver's result.
         let done = match early.take() {
             Some(m) => m?,
@@ -310,4 +310,15 @@ async fn run(
     let _ = wr.shutdown().await;
     reader.abort();
     result
+}
+
+/// How long a single write may stay blocked. A receiver that stops reading (frozen app,
+/// broken network path that keeps the connection open) must not hang the sender forever.
+const WRITE_STALL: Duration = Duration::from_secs(45);
+
+async fn stall<F: std::future::Future<Output = Result<()>>>(f: F) -> Result<()> {
+    match tokio::time::timeout(WRITE_STALL, f).await {
+        Ok(r) => r,
+        Err(_) => Err(Error::Timeout("the other device to keep receiving")),
+    }
 }
