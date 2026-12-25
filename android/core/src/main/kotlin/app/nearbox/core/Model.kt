@@ -108,10 +108,14 @@ class NearboxException(message: String, val kind: Kind = Kind.PROTOCOL) : Except
     enum class Kind { PROTOCOL, TIMEOUT, WRONG_PEER, DECLINED, CANCELLED, PAUSED, PEER_CANCELLED, PEER_PAUSED }
 }
 
-/** Cancel or pause a running transfer from any thread. */
-class Control {
+/** Cancel or pause a running transfer from any thread. [peer] is the device on the other end. */
+class Control(val peer: String = "") {
     @Volatile var cancelled = false
         private set
+    /** A newer connection for the same transfer took over: this one ends quietly, keeping its data. */
+    @Volatile var superseded = false
+        private set
+    fun supersede() { superseded = true; cancel(pause = true) }
     @Volatile var pause = false
         private set
     @Volatile private var onCancel: (() -> Unit)? = null
@@ -134,8 +138,16 @@ class Control {
 
 class Controls {
     private val map = ConcurrentHashMap<String, Control>()
-    fun register(id: String): Control = Control().also { map[id] = it }
+    fun register(id: String, peer: String = ""): Control = Control(peer).also { map[id] = it }
     fun remove(id: String) { map.remove(id) }
+    /** Removes [id] only if it still belongs to [c] (a newer session may have registered since). */
+    fun remove(id: String, c: Control) { map.remove(id, c) }
+    fun contains(id: String) = map.containsKey(id)
+    /**
+     * The same device reconnected for a transfer that is still running here (its old connection died
+     * without us noticing yet): end the old session quietly. Returns true if there was one.
+     */
+    fun takeOver(id: String, peer: String): Boolean = map[id]?.takeIf { it.peer == peer }?.let { it.supersede(); true } ?: false
     fun cancel(id: String, pause: Boolean): Boolean = map[id]?.let { it.cancel(pause); true } ?: false
     val active: Int get() = map.size
 }

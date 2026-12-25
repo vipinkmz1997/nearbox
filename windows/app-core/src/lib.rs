@@ -36,6 +36,39 @@ const HISTORY_TEXT: usize = 4000;
 const SYNC_BATCH: usize = 1000;
 /// How often the sync folder is checked while the target device is nearby.
 pub const SYNC_EVERY_SECS: u64 = 20;
+/// A send whose connection drops keeps trying to reconnect for this long after it last moved data.
+pub const RECONNECT_WINDOW_MS: u64 = 10 * 60_000;
+/// Give up early if this many reconnects in a row reach the other device but move nothing.
+const RECONNECT_MAX_STUCK: u32 = 4;
+/// Approvals are remembered this long, so a resumed transfer isn't asked about again
+/// (the same as how long partial data is kept).
+const APPROVED_KEEP_MS: u64 = 7 * 24 * 3600 * 1000;
+
+fn approval_key(peer_id: &str, transfer_id: &str) -> String {
+    format!("{peer_id}:{transfer_id}")
+}
+
+/// Wait before the next reconnect attempt.
+fn reconnect_backoff_ms(attempts: u32) -> u64 {
+    match attempts {
+        0 => 2_000,
+        1 => 4_000,
+        2 => 8_000,
+        _ => 15_000,
+    }
+}
+
+/// A send that lost its connection and is reconnecting by itself.
+struct Reconnect {
+    paths: Vec<PathBuf>,
+    peer_id: String,
+    addr: String,
+    deadline_ms: u64,
+    next_ms: u64,
+    attempts: u32,
+    stuck: u32,
+    running: bool,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "lowercase")]
@@ -130,7 +163,7 @@ pub struct TransferView {
     pub peer_id: String,
     pub peer_name: String,
     pub peer_dev: DevType,
-    /// connecting | waiting | transferring
+    /// connecting | waiting | transferring | reconnecting
     pub status: String,
     pub sas: Option<String>,
     pub bytes_done: u64,
@@ -183,8 +216,13 @@ struct Inner {
     offers: HashMap<String, (OfferView, oneshot::Sender<Decision>)>,
     transfers: HashMap<String, TransferView>,
     history: Vec<HistoryItem>,
-    /// Transfer ids the user already approved (so a resume of a paused transfer needs no new approval).
-    approved: HashSet<String>,
+    /// "sender id:transfer id" -> when the user approved it, so a resumed transfer (after a pause,
+    /// a dropped connection or a restart) needs no new approval. Saved in approved.json.
+    approved: HashMap<String, u64>,
+    /// Sends reconnecting after their connection dropped.
+    reconnect: HashMap<String, Reconnect>,
+    /// Reports for these sends are final (the user stopped them, or reconnecting gave up).
+    no_retry: HashSet<String>,
     /// Sends: transfer id -> (paths, addr) for history/resume.
     send_meta: HashMap<String, (Vec<PathBuf>, String)>,
     /// Files handed over from Explorer ("Send with Nearbox"), waiting for a device.
@@ -272,6 +310,9 @@ impl App {
         });
         let sync_sent: HashSet<String> = read_json(&opts.data_dir.join("sync-state.json")).unwrap_or_default();
         let history: Vec<HistoryItem> = read_json(&opts.data_dir.join("history.json")).unwrap_or_default();
+        let mut approved: HashMap<String, u64> = read_json(&opts.data_dir.join("approved.json")).unwrap_or_default();
+        let cutoff = now_ms().saturating_sub(APPROVED_KEEP_MS);
+        approved.retain(|_, t| *t >= cutoff);
         let local = Arc::new(RwLock::new(LocalInfo {
             name: settings.name.clone(),
             dev: DevType::Pc,
@@ -291,7 +332,9 @@ impl App {
                 offers: HashMap::new(),
                 transfers: HashMap::new(),
                 history,
-                approved: HashSet::new(),
+                approved,
+                reconnect: HashMap::new(),
+                no_retry: HashSet::new(),
                 send_meta: HashMap::new(),
                 share: vec![],
                 sync_status: SyncStatus { synced: sync_sent.len(), ..Default::default() },
@@ -310,6 +353,7 @@ impl App {
         });
         tokio::spawn(pump(app.clone(), rx));
         tokio::spawn(sync_loop(Arc::downgrade(&app)));
+        tokio::spawn(reconnect_loop(Arc::downgrade(&app)));
         app.apply_receive_mode().await;
         match discovery::start(app.identity.device_id.clone(), app.local.clone(), app.port.clone(), app.udp_port, app.tx.clone()) {
             Ok(d) => *app.discovery.lock().unwrap() = Some(d),
@@ -553,6 +597,12 @@ impl App {
         };
         {
             let mut inner = self.inner.lock().unwrap();
+            let mut view = view;
+            // A reconnect keeps showing how far it got.
+            if let Some(old) = inner.transfers.get(&tid).filter(|t| t.status == "reconnecting") {
+                view.bytes_done = old.bytes_done.min(view.bytes_total);
+                view.files_done = old.files_done;
+            }
             inner.transfers.insert(tid.clone(), view);
             inner.send_meta.insert(tid.clone(), (paths.clone(), addr.to_string()));
         }
@@ -589,7 +639,12 @@ impl App {
         if let Some((view, tx)) = entry {
             if accept {
                 let mut inner = self.inner.lock().unwrap();
-                inner.approved.insert(transfer_id.to_string());
+                inner.approved.insert(approval_key(&view.peer_id, transfer_id), now_ms());
+                if inner.approved.len() > 500 {
+                    let cutoff = now_ms().saturating_sub(APPROVED_KEEP_MS);
+                    inner.approved.retain(|_, t| *t >= cutoff);
+                }
+                write_json(&self.data_dir.join("approved.json"), &inner.approved);
                 if remember && !inner.settings.trusted.iter().any(|t| t.id == view.peer_id) {
                     inner.settings.trusted.push(TrustedDevice { id: view.peer_id.clone(), name: view.peer_name.clone(), dev: view.peer_dev, auto_accept: auto });
                     let s = inner.settings.clone();
@@ -602,8 +657,11 @@ impl App {
         self.push("offer");
     }
 
-    pub fn cancel(&self, transfer_id: &str, pause: bool) -> bool {
+    pub fn cancel(self: &Arc<Self>, transfer_id: &str, pause: bool) -> bool {
         let ok = self.controls.cancel(transfer_id, pause);
+        if !ok && self.stop_reconnect(transfer_id, if pause { Outcome::Paused } else { Outcome::Cancelled }) {
+            return true;
+        }
         if !ok {
             // Not running: maybe an offer we haven't answered yet.
             self.respond(transfer_id, false, false);
@@ -630,6 +688,91 @@ impl App {
         } else {
             let addr = item.addr.clone().ok_or("The other device isn't nearby.")?;
             self.send(None, Some(addr), item.paths.clone(), Some(item.id.clone()))
+        }
+    }
+
+    /// Ends a send that is waiting to reconnect, with `outcome` in the history. False if there is none
+    /// (or an attempt is running right now; cancel that through its control instead).
+    fn stop_reconnect(self: &Arc<Self>, tid: &str, outcome: Outcome) -> bool {
+        let view = {
+            let mut inner = self.inner.lock().unwrap();
+            match inner.reconnect.get(tid) {
+                Some(r) if !r.running => {}
+                _ => return false,
+            }
+            inner.reconnect.remove(tid);
+            inner.no_retry.insert(tid.to_string());
+            inner.transfers.get(tid).cloned()
+        };
+        let Some(v) = view else { return false };
+        self.finish(TransferReport {
+            transfer_id: tid.to_string(),
+            direction: Direction::Send,
+            peer: Some(PeerInfo { id: v.peer_id.clone(), name: v.peer_name.clone(), dev: v.peer_dev, addr: String::new() }),
+            outcome,
+            files: vec![],
+            bytes_total: v.bytes_total,
+            bytes_transferred: 0,
+            elapsed_ms: 0,
+            text: None,
+        });
+        true
+    }
+
+    /// Runs every second: retries sends whose connection dropped, and gives up on old ones.
+    fn reconnect_tick(self: &Arc<Self>) {
+        let now = now_ms();
+        let mut due = vec![];
+        let mut expired = vec![];
+        {
+            let mut inner = self.inner.lock().unwrap();
+            if inner.reconnect.is_empty() {
+                return;
+            }
+            let online: HashMap<String, Peer> =
+                inner.peers.iter().chain(inner.manual.values()).filter(|p| p.port != 0).map(|p| (p.id.clone(), p.clone())).collect();
+            for (tid, r) in inner.reconnect.iter_mut() {
+                if r.running {
+                    continue;
+                }
+                if now >= r.deadline_ms {
+                    expired.push(tid.clone());
+                } else if now >= r.next_ms {
+                    r.running = true;
+                    r.attempts += 1;
+                    // Nearby again: use its current address. Otherwise try the last one (discovery
+                    // can be blocked on some networks while the device is still reachable).
+                    let addr = match online.get(&r.peer_id) {
+                        Some(p) => format!("{}:{}", p.ip, p.port),
+                        None => r.addr.clone(),
+                    };
+                    due.push((tid.clone(), addr, r.peer_id.clone(), r.paths.clone()));
+                }
+            }
+        }
+        for tid in expired {
+            self.stop_reconnect(&tid, Outcome::Failed("The connection was lost and didn't come back.".into()));
+        }
+        for (tid, addr, peer_id, paths) in due {
+            let started = (|| -> Result<(), String> {
+                let addr = parse_addr(&addr)?;
+                let sel = items::collect(&paths).map_err(|e| format!("Can't read the selected files: {e}"))?;
+                let (name, dev) = {
+                    let inner = self.inner.lock().unwrap();
+                    let v = inner.transfers.get(&tid);
+                    (v.map(|v| v.peer_name.clone()).unwrap_or_default(), v.map(|v| v.peer_dev).unwrap_or(DevType::Pc))
+                };
+                let peer = PeerInfo { id: peer_id.clone(), name, dev, addr: addr.ip().to_string() };
+                // Always check it is the same device as before.
+                self.start_send(addr, Some(peer_id.clone()).filter(|p| !p.is_empty()), peer, sel, paths.clone(), Some(tid.clone()), None, None);
+                Ok(())
+            })();
+            if started.is_err() {
+                if let Some(r) = self.inner.lock().unwrap().reconnect.get_mut(&tid) {
+                    r.running = false;
+                }
+                self.stop_reconnect(&tid, Outcome::Failed("The files can't be read any more.".into()));
+            }
         }
     }
 
@@ -911,7 +1054,54 @@ impl App {
         let view = inner.transfers.remove(&rep.transfer_id);
         let meta = inner.send_meta.remove(&rep.transfer_id);
         inner.offers.remove(&rep.transfer_id);
-        let (outcome, detail) = outcome_str(&rep.outcome);
+
+        // The connection dropped after the other device had accepted: keep the transfer on screen and
+        // reconnect by itself. The receiver keeps what arrived, so it continues where it stopped.
+        let final_report = inner.no_retry.remove(&rep.transfer_id);
+        let retrying = inner.reconnect.contains_key(&rep.transfer_id);
+        if rep.direction == Direction::Send && !final_report {
+            if let (Outcome::Failed(msg), Some(v), Some(m)) = (&rep.outcome, view.as_ref(), meta.as_ref()) {
+                let is_sync = inner.sync_status.running.as_deref() == Some(rep.transfer_id.as_str());
+                let accepted = v.status == "transferring";
+                if (accepted || retrying) && v.kind == "files" && !m.0.is_empty() && !is_sync && !msg.contains("identity changed") {
+                    let now = now_ms();
+                    let r = inner.reconnect.entry(rep.transfer_id.clone()).or_insert_with(|| Reconnect {
+                        paths: m.0.clone(),
+                        peer_id: v.peer_id.clone(),
+                        addr: m.1.clone(),
+                        deadline_ms: now + RECONNECT_WINDOW_MS,
+                        next_ms: 0,
+                        attempts: 0,
+                        stuck: 0,
+                        running: false,
+                    });
+                    r.running = false;
+                    if rep.bytes_transferred > 0 {
+                        r.deadline_ms = now + RECONNECT_WINDOW_MS;
+                        r.stuck = 0;
+                    } else if accepted {
+                        r.stuck += 1;
+                    }
+                    if now < r.deadline_ms && r.stuck < RECONNECT_MAX_STUCK {
+                        r.next_ms = now + reconnect_backoff_ms(r.attempts);
+                        let mut v = v.clone();
+                        v.status = "reconnecting".into();
+                        v.speed_bps = 0.0;
+                        v.sas = None;
+                        inner.transfers.insert(rep.transfer_id.clone(), v);
+                        inner.send_meta.insert(rep.transfer_id.clone(), m.clone());
+                        drop(inner);
+                        self.push("transfer");
+                        return;
+                    }
+                }
+            }
+        }
+        let resumed = inner.reconnect.remove(&rep.transfer_id).is_some();
+        let (outcome, mut detail) = outcome_str(&rep.outcome);
+        if resumed && outcome == "completed" {
+            detail = Some("Picked up where it stopped after the connection dropped.".into());
+        }
         let (pid, pname, pdev) = match (&rep.peer, &view) {
             (Some(p), _) => (p.id.clone(), p.name.clone(), p.dev),
             (None, Some(v)) => (v.peer_id.clone(), v.peer_name.clone(), v.peer_dev),
@@ -1043,6 +1233,13 @@ async fn pump(app: Arc<App>, mut rx: mpsc::UnboundedReceiver<Event>) {
                     }
                     inner.manual.remove(&p.id);
                 }
+                // A device that came back: reconnect its interrupted sends now.
+                let back: Vec<String> = list.iter().filter(|p| p.port != 0 && !inner.peers.iter().any(|o| o.id == p.id && o.port != 0)).map(|p| p.id.clone()).collect();
+                for r in inner.reconnect.values_mut() {
+                    if back.contains(&r.peer_id) {
+                        r.next_ms = 0;
+                    }
+                }
                 inner.peers = list;
                 drop(inner);
                 app.push("devices");
@@ -1061,7 +1258,7 @@ async fn pump(app: Arc<App>, mut rx: mpsc::UnboundedReceiver<Event>) {
                         inner.settings.receive_mode.clone(),
                         t.is_some(),
                         t.map(|t| t.auto_accept).unwrap_or(false),
-                        inner.approved.contains(&o.transfer_id),
+                        inner.approved.contains_key(&approval_key(&o.peer.id, &o.transfer_id)),
                     )
                 };
                 if mode == ReceiveMode::Off || (mode == ReceiveMode::Trusted && !trusted) {
@@ -1165,6 +1362,16 @@ async fn pump(app: Arc<App>, mut rx: mpsc::UnboundedReceiver<Event>) {
         }
     }
 }
+async fn reconnect_loop(app: std::sync::Weak<App>) {
+    loop {
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        match app.upgrade() {
+            Some(a) => a.reconnect_tick(),
+            None => return,
+        }
+    }
+}
+
 /// Checks the sync folder every few seconds while the app runs.
 async fn sync_loop(app: std::sync::Weak<App>) {
     loop {

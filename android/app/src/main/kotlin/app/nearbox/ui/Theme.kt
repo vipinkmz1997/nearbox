@@ -49,7 +49,12 @@ private val Type = Typography(
 fun NearboxTheme(theme: String, content: @Composable () -> Unit) {
     val dark = when (theme) { "dark" -> true; "light" -> false; else -> isSystemInDarkTheme() }
     val extra = if (dark) Extra(Color(0xFF98A2B3), Color(0x12FFFFFF), Color(0xFF171E2E)) else Extra(Color(0xFF667085), Color(0x140F172A), Color(0xFFF8F9FC))
+    val scheme = if (dark) Dark else Light
     androidx.compose.runtime.CompositionLocalProvider(LocalExtra provides extra) {
-        MaterialTheme(colorScheme = if (dark) Dark else Light, typography = Type, content = content)
+        MaterialTheme(colorScheme = scheme, typography = Type) {
+            // Text drawn straight on the background (not inside a card) uses the theme's text colour
+            // instead of the default black, which was unreadable in dark mode.
+            androidx.compose.runtime.CompositionLocalProvider(androidx.compose.material3.LocalContentColor provides scheme.onBackground, content = content)
+        }
     }
 }

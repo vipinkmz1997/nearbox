@@ -17,7 +17,9 @@
       : scene.startsWith("offer") ? [{ id: "1".repeat(32), peer_id: "ef".repeat(32), peer_name: "Galaxy Tab S9", peer_dev: "android", peer_short_id: "efef-efef", sas: "482913", trusted: false, qr_verified: false, files: 14, bytes: 1834000000, have_bytes: 0, sample: ["Goa trip/IMG_2041.jpg", "Goa trip/IMG_2042.jpg", "Goa trip/VID_2043.mp4", "Goa trip/IMG_2044.jpg", "Goa trip/IMG_2045.jpg", "Goa trip/IMG_2046.jpg"], folders: ["Goa trip"], text: null, text_len: 0, sync: null }] : [],
     transfers: scene === "empty" ? [] : [
       { id: "2".repeat(32), direction: "send", peer_id: "cd".repeat(32), peer_name: "Pixel 8", peer_dev: "android", status: "transferring", sas: null, bytes_done: 1288000000, bytes_total: 2140000000, files_done: 2, files_total: 5, current_file: "Videos/Wedding 4K.mp4", speed_bps: 61400000 },
-      { id: "3".repeat(32), direction: "send", peer_id: "ef".repeat(32), peer_name: "Galaxy Tab S9", peer_dev: "android", status: "waiting", sas: "107365", bytes_done: 0, bytes_total: 52000000, files_done: 0, files_total: 3, current_file: "", speed_bps: 0 },
+      scene.startsWith("multi")
+        ? { id: "3".repeat(32), direction: "send", peer_id: "ef".repeat(32), peer_name: "Galaxy Tab S9", peer_dev: "android", status: "reconnecting", sas: null, bytes_done: 640000000, bytes_total: 2140000000, files_done: 1, files_total: 5, current_file: "", speed_bps: 0 }
+        : { id: "3".repeat(32), direction: "send", peer_id: "ef".repeat(32), peer_name: "Galaxy Tab S9", peer_dev: "android", status: "waiting", sas: "107365", bytes_done: 0, bytes_total: 52000000, files_done: 0, files_total: 3, current_file: "", speed_bps: 0 },
     ],
     history: scene === "empty" ? [] : [
       { id: "4".repeat(32), direction: "receive", peer_id: "cd".repeat(32), peer_name: "Pixel 8", peer_dev: "android", files: 23, bytes: 412000000, outcome: "completed", detail: null, time_ms: now - 5 * 60000, names: ["Camera/IMG_1024.jpg", "Camera/IMG_1025.jpg"], folder: "C:\\Users\\Vipin\\Downloads\\Nearbox", paths: [], addr: null, resumable: false },
@@ -30,7 +32,7 @@
     sync: scene === "empty" ? null : { folder: "C:\\Users\\Vipin\\Pictures\\Camera", name: "Camera", device_id: "cd".repeat(32), device_name: "Pixel 8", paused: scene === "sync-paused", online: true,
       status: { running: null, last_ms: now - 2 * 60000, last_files: 4, synced: 1284, error: null } },
     hotspot: null, hotspot_supported: true,
-    app: { version: "0.2.0", built: Math.floor(now / 1000) - 3600 },
+    app: { version: "0.3.0", built: Math.floor(now / 1000) - 3600 },
   };
   const handlers = {};
   window.__TAURI__ = {

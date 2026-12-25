@@ -16,7 +16,7 @@ const ICONS = {
 };
 
 let S = null; // last state from Rust
-let selectedDevice = null;
+let selected = new Set(); // devices to send to: one by a click, several with Ctrl+click or the tick
 let pendingPaths = []; // chosen files waiting for a device
 let hoverDevice = null;
 
@@ -79,29 +79,47 @@ function renderTop() {
 function renderDevices() {
   const el = $("devices");
   const list = S.devices || [];
-  if (selectedDevice && !list.some((d) => d.id === selectedDevice)) selectedDevice = null;
-  if (!selectedDevice && list.length === 1) selectedDevice = list[0].id;
+  for (const id of [...selected]) if (!list.some((d) => d.id === id)) selected.delete(id);
+  if (!selected.size && list.length === 1) selected.add(list[0].id);
   if (!list.length) {
     setHtml(el, `<div class="empty"><div class="radar"><span></span><span></span><span></span><i></i></div>
       <div><div class="strong" style="color:var(--text)">Looking for devices…</div>
       <div class="small">Open Nearbox on your phone. Both need to be on the same Wi-Fi, or use “Connect directly”.</div></div></div>`);
   } else {
     const changed = setHtml(el, list.map((d) => `
-      <div class="device ${d.id === selectedDevice ? "selected" : ""}" data-id="${esc(d.id)}" title="${esc(d.ip)}">
+      <div class="device ${selected.has(d.id) ? "selected" : ""}" data-id="${esc(d.id)}" title="${esc(d.ip)}">
+        ${list.length > 1 ? `<span class="tick" role="checkbox" aria-checked="${selected.has(d.id)}" title="Also send to ${esc(d.name)}"></span>` : ""}
         ${d.trusted ? '<span class="badge">TRUSTED</span>' : ""}
         <div class="avatar">${d.dev === "android" ? ICONS.android : ICONS.pc}</div>
         <div class="name">${esc(d.name)}</div>
         <div class="sub">${d.receiving ? '<span class="dot"></span> Ready' : '<span class="dot off"></span> Not receiving'}</div>
       </div>`).join(""));
-    if (changed) el.querySelectorAll(".device").forEach((c) => c.addEventListener("click", () => {
-      selectedDevice = c.dataset.id;
+    if (changed) el.querySelectorAll(".device").forEach((c) => c.addEventListener("click", (e) => {
+      const id = c.dataset.id;
+      // Ctrl+click or the tick adds or removes a device; a plain click picks just that one.
+      if (e.ctrlKey || e.metaKey || e.shiftKey || e.target.closest(".tick")) {
+        if (selected.has(id)) selected.delete(id); else selected.add(id);
+        renderDevices();
+        return;
+      }
+      selected = new Set([id]);
       renderDevices();
       if (pendingPaths.length) sendNow(pendingPaths);
     }));
   }
-  const dev = list.find((d) => d.id === selectedDevice);
-  $("dropTitle").textContent = dev ? `Send to ${dev.name}` : "Drop files or folders to send";
-  $("dropSub").textContent = dev ? "Drop files or folders here, or choose them." : list.length ? "Pick a device above, then drop anything here." : "Nearby devices will appear above.";
+  const devs = targets();
+  $("dropTitle").textContent = devs.length ? `Send to ${targetNames(devs)}` : "Drop files or folders to send";
+  $("dropSub").textContent = devs.length
+    ? (list.length > 1 ? "Drop files or folders here, or choose them. Ctrl+click devices to send to several at once." : "Drop files or folders here, or choose them.")
+    : list.length ? "Pick a device above, then drop anything here." : "Nearby devices will appear above.";
+}
+
+// Devices picked to send to, in the order they are listed.
+function targets() { return (S?.devices || []).filter((d) => selected.has(d.id)); }
+function targetNames(devs) {
+  if (devs.length === 1) return devs[0].name;
+  if (devs.length === 2) return `${devs[0].name} and ${devs[1].name}`;
+  return `${devs.length} devices`;
 }
 
 function transferParts(t) {
@@ -110,13 +128,17 @@ function transferParts(t) {
   let title, sub;
   const what = t.kind === "text" ? "text" : `${t.files_total} file${t.files_total === 1 ? "" : "s"} · ${fmtBytes(t.bytes_total)}`;
   if (t.status === "connecting") { title = `Connecting to ${t.peer_name}…`; sub = what; }
+  else if (t.status === "reconnecting") {
+    title = `Reconnecting to ${t.peer_name}…`;
+    sub = `The connection dropped at ${fmtBytes(t.bytes_done)} of ${fmtBytes(t.bytes_total)}. It carries on from there by itself when ${esc(t.peer_name)} is back.`;
+  }
   else if (t.status === "waiting") { title = `Waiting for ${t.peer_name} to accept`; sub = `Code <span class="code">${esc(code(t.sas))}</span> should match the other screen`; }
   else {
     title = t.kind === "sync" ? `${send ? "Syncing to" : "Sync from"} ${t.peer_name}` : t.kind === "text" ? `${send ? "Sending text to" : "Text from"} ${t.peer_name}` : `${send ? "Sending to" : "Receiving from"} ${t.peer_name}`;
     const left = t.bytes_total - t.bytes_done;
     sub = [esc(t.current_file || ""), `${fmtBytes(t.bytes_done)} of ${fmtBytes(t.bytes_total)}`, fmtSpeed(t.speed_bps), fmtEta(left, t.speed_bps)].filter(Boolean).join(" · ");
   }
-  const actions = `${t.status === "transferring" ? `<button class="btn small" data-pause="${esc(t.id)}">Pause</button>` : ""}
+  const actions = `${t.status === "transferring" ? `<button class="btn small" data-pause="${esc(t.id)}">Pause</button>` : ""}${t.status === "reconnecting" ? `<button class="btn small" data-pause="${esc(t.id)}">Stop trying</button>` : ""}
       <button class="btn small danger" data-cancel="${esc(t.id)}">Cancel</button>`;
   return { send, pct, title, sub, actions };
 }
@@ -284,7 +306,8 @@ function renderShare() {
 
 async function openSendText() {
   const list = S?.devices || [];
-  let target = list.find((d) => d.id === selectedDevice) || (list.length === 1 ? list[0] : null);
+  const picked = targets();
+  const target = picked.length ? picked : list.length === 1 ? [list[0]] : null;
   let clip = "";
   try { clip = await invoke("read_clipboard"); } catch (e) { /* no clipboard text */ }
   const m = $("genericModal");
@@ -293,19 +316,21 @@ async function openSendText() {
     <div class="field" style="margin-top:12px"><textarea class="textbox" id="textInput" maxlength="1000000" placeholder="Type or paste a link, a note, a code…"></textarea></div>
     <div class="small muted" id="textTarget"></div>
     ${target ? "" : pickList(list, "data-text-to")}
-    <div class="row"><button class="btn" id="textCancel">Cancel</button>${target ? `<button class="btn primary" id="textSend">Send to ${esc(target.name)}</button>` : ""}</div>`;
+    <div class="row"><button class="btn" id="textCancel">Cancel</button>${target ? `<button class="btn primary" id="textSend">Send to ${esc(targetNames(target))}</button>` : ""}</div>`;
   $("textInput").value = clip || "";
   $("genericOverlay").classList.remove("hidden");
   $("textInput").focus();
   $("textCancel").onclick = () => $("genericOverlay").classList.add("hidden");
-  const go = async (id) => {
+  const go = async (ids) => {
     const text = $("textInput").value;
     if (!text.trim()) { toast("Type something to send first."); return; }
-    try { await invoke("send_text", { peerId: id, address: null, text }); $("genericOverlay").classList.add("hidden"); }
-    catch (e) { toast(String(e)); }
+    $("genericOverlay").classList.add("hidden");
+    for (const id of ids) {
+      try { await invoke("send_text", { peerId: id, address: null, text }); } catch (e) { toast(String(e)); }
+    }
   };
-  if (target) $("textSend").onclick = () => go(target.id);
-  m.querySelectorAll("[data-text-to]").forEach((b) => b.addEventListener("click", () => go(b.dataset.textTo)));
+  if (target) $("textSend").onclick = () => go(target.map((d) => d.id));
+  m.querySelectorAll("[data-text-to]").forEach((b) => b.addEventListener("click", () => go([b.dataset.textTo])));
 }
 
 function renderSync() {
@@ -359,20 +384,21 @@ async function openSyncSetup() {
 
 // ---------- actions ----------
 
+// Sends the same files to every picked device at once. Each device gets its own transfer, with its
+// own progress and its own Accept or Decline, so one device failing doesn't stop the others.
 async function sendNow(paths) {
   if (!paths?.length) return;
   const list = S?.devices || [];
-  const dev = list.find((d) => d.id === selectedDevice);
-  if (!dev) {
+  const devs = targets();
+  if (!devs.length) {
     pendingPaths = paths;
     toast(list.length ? "Now pick the device to send to." : "No devices nearby yet. Open Nearbox on your phone.");
     document.querySelectorAll(".device").forEach((c) => { c.animate([{ transform: "scale(1)" }, { transform: "scale(1.05)" }, { transform: "scale(1)" }], { duration: 500 }); });
     return;
   }
   pendingPaths = [];
-  try {
-    await invoke("send_paths", { peerId: dev.id, address: null, paths });
-  } catch (e) { toast(String(e)); }
+  await Promise.all(devs.map((d) => invoke("send_paths", { peerId: d.id, address: null, paths })
+    .catch((e) => toast(devs.length > 1 ? `${d.name}: ${e}` : String(e)))));
 }
 
 async function refresh() {
@@ -526,7 +552,7 @@ listen("tauri://drag-drop", (e) => {
   $("drop").classList.remove("over");
   $("dropVeil").classList.add("hidden");
   const id = deviceAt(e.payload?.position);
-  if (id) selectedDevice = id;
+  if (id) { selected = new Set([id]); renderDevices(); } // dropped on one device: just that one
   document.querySelectorAll(".device.dragover").forEach((c) => c.classList.remove("dragover"));
   hoverDevice = null;
   sendNow(e.payload?.paths || []);

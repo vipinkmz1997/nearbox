@@ -124,7 +124,9 @@ fun NearboxScreen(activity: MainActivity, engine: Engine) {
         val bgUntil by engine.backgroundUntil.collectAsStateWithLifecycle()
         val snack = remember { SnackbarHostState() }
         val scope = rememberCoroutineScope()
-        var selected by remember { mutableStateOf<String?>(null) }
+        // Devices to send to: one by a tap on its card, several with the tick on each card.
+        var selected by remember { mutableStateOf<Set<String>>(emptySet()) }
+        fun targets() = devices.filter { it.id in selected }.ifEmpty { listOfNotNull(devices.singleOrNull()) }
         var pending by remember { mutableStateOf<Pending?>(null) }
         var preparing by remember { mutableStateOf(false) }
         var sheet by remember { mutableStateOf<String?>(null) } // settings | connect | pick
@@ -138,8 +140,8 @@ fun NearboxScreen(activity: MainActivity, engine: Engine) {
         LaunchedEffect(Unit) { engine.receivedText.collect { incomingText = it } }
 
         fun deliver(p: Pending) {
-            val target = devices.firstOrNull { it.id == selected } ?: devices.singleOrNull()
-            if (target != null) { engine.send(target, p.items, p.dirs); pending = null; selected = target.id }
+            val ts = targets()
+            if (ts.isNotEmpty()) { engine.sendMany(ts, p.items, p.dirs); pending = null; selected = ts.map { it.id }.toSet() }
             else { pending = p; sheet = "pick" }
         }
 
@@ -157,15 +159,15 @@ fun NearboxScreen(activity: MainActivity, engine: Engine) {
 
         // A device picked in the share sheet's direct targets.
         val shareTarget by activity.shareTarget
-        LaunchedEffect(shareTarget) { shareTarget?.let { selected = it; activity.shareTarget.value = null } }
+        LaunchedEffect(shareTarget) { shareTarget?.let { selected = setOf(it); activity.shareTarget.value = null } }
         // Text shared from other apps: open the text sheet with it.
         val sharedText by activity.sharedText
         LaunchedEffect(sharedText) { sharedText?.let { textDraft = it; activity.sharedText.value = null; sheet = "text" } }
         // Files waiting for the device picked in the share sheet: send as soon as it shows up.
         LaunchedEffect(devices, pending, selected) {
             val p = pending ?: return@LaunchedEffect
-            val d = devices.firstOrNull { it.id == selected && it.receiving } ?: return@LaunchedEffect
-            engine.send(d, p.items, p.dirs); pending = null; if (sheet == "pick") sheet = null
+            val ds = devices.filter { it.id in selected && it.receiving }.ifEmpty { return@LaunchedEffect }
+            engine.sendMany(ds, p.items, p.dirs); pending = null; if (sheet == "pick") sheet = null
         }
         // Files shared from other apps.
         val shared by activity.shared
@@ -205,15 +207,18 @@ fun NearboxScreen(activity: MainActivity, engine: Engine) {
                 item { Header(settings.name, engine.identity, receiving, settings.receiveMode, onSettings = { sheet = "settings" }) }
                 item {
                     Section("Nearby", action = "Connect directly", onAction = { sheet = "connect" }) {
-                        DeviceRow(devices, selected) { d ->
-                            selected = d.id
-                            pending?.let { p -> engine.send(d, p.items, p.dirs); pending = null }
-                        }
+                        DeviceRow(devices, targets().map { it.id }.toSet(),
+                            onClick = { d ->
+                                selected = setOf(d.id)
+                                pending?.let { p -> engine.send(d, p.items, p.dirs); pending = null }
+                            },
+                            onToggle = { d -> selected = targets().map { it.id }.toSet().let { s -> if (d.id in s) s - d.id else s + d.id } },
+                        )
                     }
                 }
                 item {
                     SendCard(
-                        target = devices.firstOrNull { it.id == selected } ?: devices.singleOrNull(),
+                        targets = targets(),
                         preparing = preparing,
                         onFiles = { pickFiles.launch(arrayOf("*/*")) },
                         onMedia = { pickMedia.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)) },
@@ -265,7 +270,7 @@ fun NearboxScreen(activity: MainActivity, engine: Engine) {
                 )
             }
             "text" -> ModalBottomSheet(onDismissRequest = { sheet = null; textDraft = null }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
-                TextSheet(textDraft ?: "", devices, selected) { d, text -> engine.sendText(d, text); selected = d.id; sheet = null; textDraft = null }
+                TextSheet(textDraft ?: "", devices, selected.firstOrNull()) { d, text -> engine.sendText(d, text); selected = setOf(d.id); sheet = null; textDraft = null }
             }
             "syncdevice" -> ModalBottomSheet(onDismissRequest = { sheet = null; syncTree = null }) {
                 val st = syncTree
@@ -278,7 +283,7 @@ fun NearboxScreen(activity: MainActivity, engine: Engine) {
             "pick" -> ModalBottomSheet(onDismissRequest = { sheet = null; pending = null }) {
                 PickDeviceSheet(devices, pending?.items?.size ?: 0) { d ->
                     pending?.let { p -> engine.send(d, p.items, p.dirs) }
-                    selected = d.id; pending = null; sheet = null
+                    selected = setOf(d.id); pending = null; sheet = null
                 }
             }
         }
@@ -375,7 +380,7 @@ private fun Section(title: String, action: String? = null, onAction: () -> Unit 
 }
 
 @Composable
-private fun DeviceRow(devices: List<Device>, selected: String?, onClick: (Device) -> Unit) {
+private fun DeviceRow(devices: List<Device>, selected: Set<String>, onClick: (Device) -> Unit, onToggle: (Device) -> Unit) {
     if (devices.isEmpty()) {
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(vertical = 6.dp)) {
             Radar()
@@ -389,7 +394,14 @@ private fun DeviceRow(devices: List<Device>, selected: String?, onClick: (Device
         return
     }
     LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        items(devices, key = { it.id }) { d -> DeviceCard(d, d.id == selected || (selected == null && devices.size == 1)) { onClick(d) } }
+        items(devices, key = { it.id }) { d -> DeviceCard(d, d.id in selected, showTick = devices.size > 1, onToggle = { onToggle(d) }) { onClick(d) } }
+    }
+    if (devices.size > 1) {
+        Spacer(Modifier.height(8.dp))
+        Text(
+            if (selected.size > 1) "Files go to all ${selected.size} at once. Each one accepts on its own." else "Tap the circle on more devices to send to several at once.",
+            style = MaterialTheme.typography.bodySmall, color = LocalExtra.current.muted,
+        )
     }
 }
 
@@ -409,7 +421,7 @@ private fun Radar() {
 }
 
 @Composable
-private fun DeviceCard(d: Device, selected: Boolean, onClick: () -> Unit) {
+private fun DeviceCard(d: Device, selected: Boolean, showTick: Boolean, onToggle: () -> Unit, onClick: () -> Unit) {
     val ex = LocalExtra.current
     Column(
         Modifier.width(150.dp).clip(RoundedCornerShape(18.dp))
@@ -425,20 +437,39 @@ private fun DeviceCard(d: Device, selected: Boolean, onClick: () -> Unit) {
                 modifier = Modifier.clip(RoundedCornerShape(99.dp)).background(Warn.copy(alpha = 0.14f)).padding(horizontal = 6.dp, vertical = 2.dp))
         }
         Spacer(Modifier.height(10.dp))
-        Text(d.name, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(d.name, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
         Row(verticalAlignment = Alignment.CenterVertically) {
             Dot(if (d.receiving) Ok else ex.muted)
             Spacer(Modifier.width(6.dp))
             Text(if (d.receiving) "Ready" else "Not receiving", style = MaterialTheme.typography.bodySmall, color = ex.muted)
+            if (showTick) {
+                Spacer(Modifier.weight(1f))
+                // Adds or removes this device from the ones the files go to.
+                Box(
+                    Modifier.size(24.dp).clip(CircleShape)
+                        .background(if (selected) MaterialTheme.colorScheme.primary else Color.Transparent)
+                        .border(1.5.dp, if (selected) MaterialTheme.colorScheme.primary else ex.muted, CircleShape)
+                        .clickable(onClickLabel = if (selected) "Don't send to ${d.name}" else "Also send to ${d.name}", onClick = onToggle),
+                    contentAlignment = Alignment.Center,
+                ) { if (selected) Text("✓", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold) }
+            }
         }
     }
 }
 
 @Composable
-private fun SendCard(target: Device?, preparing: Boolean, onFiles: () -> Unit, onMedia: () -> Unit, onFolder: () -> Unit, onText: () -> Unit) {
+private fun SendCard(targets: List<Device>, preparing: Boolean, onFiles: () -> Unit, onMedia: () -> Unit, onFolder: () -> Unit, onText: () -> Unit) {
     Surface(shape = RoundedCornerShape(24.dp), color = Color.Transparent, modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.background(BrandGradient).padding(20.dp)) {
-            Text(if (target != null) "Send to ${target.name}" else "Send files", color = Color.White, style = MaterialTheme.typography.titleLarge)
+            Text(
+                when (targets.size) {
+                    0 -> "Send files"
+                    1 -> "Send to ${targets[0].name}"
+                    2 -> "Send to ${targets[0].name} and ${targets[1].name}"
+                    else -> "Send to ${targets.size} devices"
+                },
+                color = Color.White, style = MaterialTheme.typography.titleLarge, maxLines = 2, overflow = TextOverflow.Ellipsis,
+            )
             Text(
                 if (preparing) "Getting your files ready…" else "Photos, videos, documents, folders, or a copied link. Straight to the other device, no internet.",
                 color = Color.White.copy(alpha = 0.85f), style = MaterialTheme.typography.bodySmall,
@@ -516,6 +547,7 @@ private fun TransferCard(t: TransferUi, engine: Engine) {
                         Text(
                             when (t.status) {
                                 "connecting" -> "Connecting to ${t.peerName}…"
+                                "reconnecting" -> "Reconnecting to ${t.peerName}…"
                                 "waiting" -> "Waiting for ${t.peerName}"
                                 else -> when (t.kind) {
                                     "sync" -> (if (t.send) "Syncing to " else "Sync from ") + t.peerName
@@ -528,6 +560,7 @@ private fun TransferCard(t: TransferUi, engine: Engine) {
                         Text(
                             when (t.status) {
                                 "waiting" -> "Check the code ${Format.code(t.sas)} matches the other screen"
+                                "reconnecting" -> "Connection dropped. It picks up from here when it's back."
                                 "connecting" -> "${t.filesTotal} file${if (t.filesTotal == 1) "" else "s"} · ${Format.bytes(t.bytesTotal)}"
                                 else -> listOf(t.currentFile.substringAfterLast('/'), Format.speed(t.speedBps), Format.eta(t.bytesTotal - t.bytesDone, t.speedBps)).filter { it.isNotEmpty() }.joinToString(" · ")
                             },
@@ -543,6 +576,7 @@ private fun TransferCard(t: TransferUi, engine: Engine) {
                     Text("${Format.bytes(t.bytesDone)} of ${Format.bytes(t.bytesTotal)}", style = MaterialTheme.typography.bodySmall, color = LocalExtra.current.muted)
                     Spacer(Modifier.weight(1f))
                     if (t.status == "transferring") TextButton(onClick = { engine.cancel(t.id, pause = true) }) { Text("Pause") }
+                    if (t.status == "reconnecting") TextButton(onClick = { engine.cancel(t.id, pause = true) }) { Text("Stop trying") }
                     TextButton(onClick = { engine.cancel(t.id, pause = false) }) { Text("Cancel", color = Bad) }
                 }
             }
@@ -578,7 +612,7 @@ private fun HistoryRow(h: HistoryItem, engine: Engine) {
                 h.names.isNotEmpty() -> h.names.take(2).joinToString(", ") { it.substringAfterLast('/') } + if (h.files > 2) " +${h.files - 2}" else ""
                 else -> "${h.files} file${if (h.files == 1) "" else "s"}"
             }
-            Text(what, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(what, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text("${if (h.send) "To" else "From"} ${h.peerName}${if (h.text != null) "" else " · " + Format.bytes(h.bytes)} · ${Format.ago(h.timeMs)}",
                 style = MaterialTheme.typography.bodySmall, color = ex.muted, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }

@@ -183,4 +183,65 @@ class TransferTest {
         assertEquals(Outcome.Declined("invalid"), sender.send(SendRequest("127.0.0.1", rx.port, files = outside, sync = "Camera"), null).outcome)
         assertEquals(Outcome.Declined("invalid"), sender.send(SendRequest("127.0.0.1", rx.port, files = first, sync = "../x"), null).outcome)
     }
+
+    /**
+     * Forwards to the receiver. On the first connection, after [cut] bytes it hangs up on the sender but
+     * keeps the receiver's side open and silent, like Wi-Fi that dropped without the receiver noticing.
+     */
+    private fun halfDeadProxy(port: Int, cut: Long): Int {
+        val server = java.net.ServerSocket(0)
+        Thread {
+            var first = true
+            while (true) {
+                val c = runCatching { server.accept() }.getOrNull() ?: return@Thread
+                val fault = first
+                first = false
+                Thread {
+                    val s = java.net.Socket("127.0.0.1", port)
+                    val down = Thread { runCatching { s.getInputStream().copyTo(c.getOutputStream()) }; if (!fault) runCatching { c.close() } }.apply { isDaemon = true; start() }
+                    val buf = ByteArray(65536)
+                    var total = 0L
+                    val inp = c.getInputStream()
+                    val out = s.getOutputStream()
+                    while (true) {
+                        val n = runCatching { inp.read(buf) }.getOrDefault(-1)
+                        if (n <= 0) break
+                        val take = if (fault) minOf(n.toLong(), cut - total).toInt() else n
+                        runCatching { out.write(buf, 0, take) }
+                        total += take
+                        if (fault && total >= cut) break
+                    }
+                    if (fault) {
+                        runCatching { c.close() }
+                        Thread.sleep(120_000)
+                    } else runCatching { s.shutdownOutput() }
+                    down.join(1000)
+                }.apply { isDaemon = true; start() }
+            }
+        }.apply { isDaemon = true; start() }
+        return server.localPort
+    }
+
+    @Test fun reconnectTakesOverAStaleSession() {
+        val rx = Rx(Rx.Policy(Rx.Kind.ACCEPT))
+        val proxy = halfDeadProxy(rx.port, 7L shl 20)
+        val src = createTempDirectory().toFile()
+        random(File(src, "movie.mkv"), 20 shl 20, 21)
+        val (files, dirs) = collectFiles(listOf(File(src, "movie.mkv")))
+        val tid = Crypto.randomHex(16)
+        val r1 = sender.send(SendRequest("127.0.0.1", proxy, tid, files, dirs, null), null)
+        assertTrue(r1.outcome is Outcome.Failed, "${r1.outcome}")
+        // Same transfer again while the receiver still holds the dead connection: it hands over at
+        // once (not after the 60 s idle timeout) and only the missing part is sent.
+        val t0 = System.currentTimeMillis()
+        val r2 = sender.send(SendRequest("127.0.0.1", proxy, tid, files, dirs, null), null)
+        assertEquals(Outcome.Completed, r2.outcome)
+        assertTrue(System.currentTimeMillis() - t0 < 20_000, "took too long")
+        assertTrue(r2.bytesTransferred < 15L shl 20, "resent ${r2.bytesTransferred} bytes")
+        val rep = rx.report()
+        assertEquals(Outcome.Completed, rep.outcome)
+        assertEquals(tid, rep.transferId)
+        assertEquals(hash(File(src, "movie.mkv")), hash(File(rx.dir, "movie.mkv")))
+        assertEquals(null, rx.reports.poll(2, TimeUnit.SECONDS), "the stale session must not report")
+    }
 }

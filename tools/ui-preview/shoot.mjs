@@ -7,11 +7,21 @@ mkdirSync(out, { recursive: true });
 const page = resolve("windows/ui/preview.html");
 const browser = await chromium.launch();
 const ctx = await browser.newContext({ viewport: { width: 1100, height: 740 }, deviceScaleFactor: 1 });
-for (const scene of ["home", "empty", "offer", "home-dark", "offer-dark", "offer-text", "share", "sync-paused"]) {
+for (const scene of ["home", "empty", "offer", "home-dark", "offer-dark", "offer-text", "share", "sync-paused", "multi", "multi-dark"]) {
   const p = await ctx.newPage();
   await p.goto(`file://${page}?scene=${scene}`);
   await p.waitForTimeout(600);
   if (scene.includes("settings")) await p.click("#settingsBtn");
+  if (scene.startsWith("multi")) {
+    // Pick both devices: click the first, Ctrl+click the second.
+    const cards = await p.$$(".device");
+    await cards[0].click();
+    await cards[1].click({ modifiers: ["Control"] });
+    await p.mouse.move(5, 5);
+    await p.waitForTimeout(300);
+    const title = await p.textContent("#dropTitle");
+    if (!title.includes(" and ")) { console.error("::error::multi-select didn't pick two devices: " + title); process.exit(1); }
+  }
   await p.screenshot({ path: `${out}/windows-${scene}.png` });
   await p.close();
 }

@@ -244,6 +244,15 @@ async fn session(ctx: &Ctx, rd: &mut Rd, wr: &mut Wr, peer_id: &str, addr: Socke
     }
     *pending_key = Some(peer_id.to_string());
 
+    // The sender reconnected after its connection dropped, while our side of the old connection
+    // hasn't noticed yet: end the old session (keeping its data) before looking at what we hold.
+    if ctx.controls.take_over(&transfer_id, peer_id) {
+        let t0 = tokio::time::Instant::now();
+        while ctx.controls.contains(&transfer_id) && t0.elapsed() < Duration::from_secs(5) {
+            tokio::time::sleep(Duration::from_millis(40)).await;
+        }
+    }
+
     let root = ctx.local.read().unwrap().receive_dir.clone();
     let store = FsStore::new(&root)?;
     let files2 = files.clone();
@@ -327,7 +336,7 @@ async fn session(ctx: &Ctx, rd: &mut Rd, wr: &mut Wr, peer_id: &str, addr: Socke
         .collect();
     write_msg(wr, &Msg::Accept { files: accept_files }).await?;
 
-    let control = ctx.controls.register(&transfer_id);
+    let control = ctx.controls.register_for(&transfer_id, peer_id);
     let _ = ctx.tx.send(Event::Started {
         transfer_id: transfer_id.clone(),
         peer: pairing.peer.clone(),
@@ -337,7 +346,11 @@ async fn session(ctx: &Ctx, rd: &mut Rd, wr: &mut Wr, peer_id: &str, addr: Socke
     });
     let mut meter = Meter::new(&transfer_id, Direction::Receive, total, files.len(), Some(ctx.tx.clone()));
     let result = receive_data(rd, wr, &mut session, existing, &files, &control, &mut meter).await;
-    ctx.controls.remove(&transfer_id);
+    if control.is_superseded() {
+        // A newer connection carries on with this transfer; it reports the outcome.
+        ctx.controls.remove_same(&transfer_id, &control);
+        return Ok(());
+    }
 
     let (outcome, results) = match result {
         Ok(results) => {
@@ -375,6 +388,9 @@ async fn session(ctx: &Ctx, rd: &mut Rd, wr: &mut Wr, peer_id: &str, addr: Socke
         elapsed_ms: meter.elapsed_ms(),
         text,
     }));
+    // Removed only after the report is queued, so a reconnecting sender that waits for this
+    // session to end sees its events in order.
+    ctx.controls.remove_same(&transfer_id, &control);
     Ok(())
 }
 
@@ -405,6 +421,10 @@ async fn receive_data(
             _ = control.token.cancelled() => {
                 let pause = control.is_pause();
                 if let Some(c) = cur.as_mut() { if let Some(f) = c.file.as_mut() { let _ = f.flush().await; } }
+                if control.is_superseded() {
+                    // This connection is dead; a new one takes over. Nothing to tell anyone.
+                    return Err(Error::Cancelled { pause: true });
+                }
                 let _ = write_msg(wr, &Msg::Cancel { reason: if pause { "pause".into() } else { "user".into() } }).await;
                 // Keep reading briefly so the sender sees our cancel before the connection closes
                 // (closing with unread data makes some systems, notably Windows, reset the connection

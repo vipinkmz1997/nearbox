@@ -31,9 +31,9 @@ About 15 minutes. You need: a Windows 10 (21H2+) or 11 PC, an Android 10+ phone,
 | 2 | On the PC, click the phone, then drag a photo onto the window. | The phone shows "*PC* wants to send you 1 file" with a 6-digit code. The PC shows the same code. Tap **Accept**. |
 | 3 | Check the phone's **Downloads/Nearbox** folder. | The photo is there. Sending it again creates `photo (1).jpg` (no overwrite). |
 | 4 | On the phone, tap **Files** (or **Photos**, or **Folder**), pick something. | The PC shows the offer (window pops up). Accept. Files land in `Downloads\Nearbox` on the PC; **Open folder** in the list shows them. |
-| 5 | Send a big video (1 GB+) PC → phone. Watch speed and time left. | Speed in MB/s and an estimate. Note the speed for me (see section 5). |
+| 5 | Send a big video (1 GB+) PC → phone. Watch speed and time left. | Speed in MB/s and an estimate. Note the speed for me (see section 7). |
 | 6 | During a big transfer press **Pause**, then **Resume** in the list. | It continues from where it stopped instead of starting over. |
-| 7 | During a big transfer turn the phone's Wi-Fi off for 10 s, then on. Press **Retry**. | The transfer resumes; the file is complete and opens fine. |
+| 7 | During a big transfer turn the phone's Wi-Fi off for 10 s, then on. | The transfer continues by itself (or press **Retry** if it shows Interrupted); the file is complete and opens fine. |
 | 8 | Tick **Remember this device** when accepting, then send again. | No code the second time; the device shows **TRUSTED**. |
 | 9 | Share a photo from the Gallery app → **Nearbox**. | It sends straight to the PC (or asks which device if several). |
 | 10 | Put the phone in airplane mode, turn only Wi-Fi back on, repeat test 2. | Works exactly the same: no internet is used. |
@@ -51,7 +51,18 @@ About 15 minutes. You need: a Windows 10 (21H2+) or 11 PC, an Android 10+ phone,
 | 17 | Press **Pause** in Folder sync, take a photo, wait, then **Resume**. | Nothing is copied while paused; after Resume only the new photo goes across. |
 | 18 | Two phones, Wi-Fi off on both: phone A **Connect directly → Start a hotspot here**; phone B **Connect directly → Scan a code**, scan A's code. | B joins A's hotspot (Android asks once), A appears on B, and files and text go both ways. |
 
-## 4. Connect directly (no shared Wi-Fi)
+## 4. New in 0.3.0
+
+| # | Do this | Expect |
+|---|---|---|
+| 19 | Send a big video (1 GB+) PC → phone. Halfway, turn the phone's Wi-Fi off for about 20 seconds, then on again. Don't touch anything else. | The PC shows **Reconnecting to *phone*…**, then carries on by itself from where it stopped (the bar doesn't go back to zero) and no new Accept appears. The video plays fine. Then try it the other way, phone → PC, turning the PC's Wi-Fi off. |
+| 20 | During a transfer, turn the receiving device's Wi-Fi off and leave it off. Press **Stop trying** on the sender. | The transfer moves to the list as **Paused** with **Resume**. Turn Wi-Fi back on, press **Resume**: it continues from where it stopped. |
+| 21 | With two other devices nearby, Ctrl+click both on the PC (or tap the circle on both cards on the phone), then send a few photos. | The title says **Send to *A* and *B***. Each device asks on its own; both get the photos. |
+| 22 | Repeat test 21, but decline on one device. | The other device still gets everything; the declined one shows **Declined** in the list. |
+| 23 | No shared Wi-Fi: start the PC network (or a phone hotspot) and have two devices join it, then send to both at once as in test 21. | Both joined devices appear and both get the files. |
+| 24 | Phone in dark mode: look at **Recent**, the device names and the Nearbox title. | All text is readable. |
+
+## 5. Connect directly (no shared Wi-Fi)
 
 These depend on your hardware, so they are the least tested parts.
 
@@ -68,7 +79,7 @@ These depend on your hardware, so they are the least tested parts.
   seeing each other), type the address from the other device's settings into
   **Add by address** (PC) or **Connect directly → Or type the other device's address** (phone).
 
-## 5. Things that are expected
+## 6. Things that are expected
 
 - The phone receives only while Nearbox is open, or for 10 minutes after you switch on
   **Keep receiving in the background** (Android doesn't allow apps to listen all day).
@@ -76,11 +87,15 @@ These depend on your hardware, so they are the least tested parts.
   the tray icon.
 - Empty folders inside a folder sent *to the phone* are skipped (Android's Downloads
   storage has no empty folders). Everything else keeps its structure.
+- An interrupted transfer keeps trying to reconnect for 10 minutes after it last moved data. After
+  that it shows **Interrupted** with **Retry**, which still continues from where it stopped.
+- Sending to several devices at once shares your Wi-Fi between them, so each one is slower than a
+  single send.
 - Folder sync copies new and changed files only; deleting a photo on the phone doesn't delete
   the copy on the PC. It runs while Nearbox is open (or receiving in the background) on both.
 - Nearbox never starts a hotspot by itself. Starting one is a tap under **Connect directly**.
 
-## 6. What to send me
+## 7. What to send me
 
 For each test: worked / didn't work, and what you saw. For speed: file size, time, the
 speed shown, whether the PC was on Wi-Fi or Ethernet, and your phone model. If something

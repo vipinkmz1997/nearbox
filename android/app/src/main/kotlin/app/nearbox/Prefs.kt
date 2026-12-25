@@ -60,6 +60,9 @@ data class HistoryItem(
     val resumable: Boolean get() = send && items.isNotEmpty() && sync == null && outcome in setOf("paused", "failed", "cancelled")
 }
 
+/** Approvals are kept as long as partial data (7 days). */
+const val APPROVED_KEEP_MS = 7L * 24 * 3600 * 1000
+
 /** Settings in SharedPreferences, history in a small JSON file. */
 class Prefs(private val ctx: Context) {
     private val sp = ctx.getSharedPreferences("nearbox", Context.MODE_PRIVATE)
@@ -166,6 +169,22 @@ class Prefs(private val ctx: Context) {
     // ---------------- folder sync state ----------------
 
     private val syncFile = File(ctx.filesDir, "sync.json")
+
+    private val approvedFile = File(ctx.filesDir, "approved.json")
+
+    /** "sender id:transfer id" -> when the user accepted it, so a resumed transfer isn't asked about again. */
+    fun loadApproved(): MutableMap<String, Long> = runCatching {
+        val cutoff = System.currentTimeMillis() - APPROVED_KEEP_MS
+        Json.parseObject(approvedFile.readText()).mapNotNull { (k, v) -> (v as? Number)?.toLong()?.takeIf { it >= cutoff }?.let { k to it } }.toMap().toMutableMap()
+    }.getOrElse { HashMap() }
+
+    fun saveApproved(map: Map<String, Long>) {
+        runCatching {
+            val tmp = File(approvedFile.path + ".tmp")
+            tmp.writeText(Json.write(map))
+            tmp.renameTo(approvedFile)
+        }
+    }
 
     /** Files already copied by folder sync, as "rel\u0000size\u0000mtime". */
     fun loadSynced(): MutableSet<String> = runCatching {

@@ -520,3 +520,86 @@ async fn sync_refuses_files_outside_its_folder() {
         let _ = next_report(&mut rx).await;
     }
 }
+
+/// Forwards to `target`. On the first connection, after `cut` bytes it hangs up on the sender but
+/// keeps the receiver's side open and silent, like Wi-Fi that dropped without the receiver noticing.
+async fn half_dead_proxy(target: SocketAddr, cut: u64) -> SocketAddr {
+    let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = l.local_addr().unwrap();
+    tokio::spawn(async move {
+        let mut first = true;
+        loop {
+            let Ok((c, _)) = l.accept().await else { return };
+            let fault = first;
+            first = false;
+            tokio::spawn(async move {
+                let s = TcpStream::connect(target).await.unwrap();
+                let (mut cr, mut cw) = c.into_split();
+                let (mut sr, mut sw) = s.into_split();
+                if !fault {
+                    let up = tokio::spawn(async move {
+                        let _ = tokio::io::copy(&mut cr, &mut sw).await;
+                        let _ = sw.shutdown().await;
+                    });
+                    let _ = tokio::io::copy(&mut sr, &mut cw).await;
+                    up.abort();
+                    return;
+                }
+                let down = tokio::spawn(async move {
+                    let mut buf = vec![0u8; 65536];
+                    while let Ok(n) = sr.read(&mut buf).await {
+                        if n == 0 || cw.write_all(&buf[..n]).await.is_err() {
+                            break;
+                        }
+                    }
+                    (sr, cw)
+                });
+                let mut buf = vec![0u8; 65536];
+                let mut total = 0u64;
+                loop {
+                    let n = match cr.read(&mut buf).await {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => n,
+                    };
+                    let take = (cut.saturating_sub(total) as usize).min(n);
+                    let _ = sw.write_all(&buf[..take]).await;
+                    total += take as u64;
+                    if total >= cut {
+                        break;
+                    }
+                }
+                // Hang up on the sender; the receiver's side stays open and hears nothing more.
+                down.abort();
+                drop(cr);
+                tokio::time::sleep(Duration::from_secs(120)).await;
+                drop(sw);
+            });
+        }
+    });
+    addr
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn reconnect_takes_over_a_stale_session() {
+    let mut rx = start_rx(Policy::Accept).await;
+    let proxy = half_dead_proxy(rx.addr, 7 << 20).await;
+    let src = tempfile::tempdir().unwrap();
+    write_random(&src.path().join("movie.mkv"), 20 << 20, 21);
+    let t = tx();
+    let tid = sender::new_transfer_id();
+    let (rep, _) = send_paths(&t, proxy, &[src.path().join("movie.mkv")], Some(tid.clone()), None).await;
+    assert!(matches!(rep.outcome, Outcome::Failed(_)), "{:?}", rep.outcome);
+    // Same transfer again while the receiver still holds the dead connection: it hands over
+    // within seconds (not after the 60 s idle timeout) and only the missing part is sent.
+    let t0 = std::time::Instant::now();
+    let (rep2, _) = send_paths(&t, proxy, &[src.path().join("movie.mkv")], Some(tid.clone()), None).await;
+    assert!(matches!(rep2.outcome, Outcome::Completed), "{:?}", rep2.outcome);
+    assert!(t0.elapsed() < Duration::from_secs(20), "took {:?}", t0.elapsed());
+    assert!(rep2.bytes_transferred < 15 << 20, "resent {} bytes", rep2.bytes_transferred);
+    // The receiver reports one outcome for the transfer: the completed one.
+    let r = next_report(&mut rx).await;
+    assert!(matches!(r.outcome, Outcome::Completed), "{:?}", r.outcome);
+    assert_eq!(r.transfer_id, tid);
+    assert_eq!(hash_file(&src.path().join("movie.mkv")), hash_file(&rx.dir.join("movie.mkv")));
+    assert!(tokio::time::timeout(Duration::from_secs(2), rx.reports.recv()).await.is_err(), "the stale session must not report");
+}

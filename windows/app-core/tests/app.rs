@@ -210,3 +210,97 @@ async fn explorer_share_queue() {
     assert_eq!(a.send_share(None).unwrap(), None);
     assert!(a.snapshot()["share"].as_array().unwrap().is_empty());
 }
+
+/// Forwards to `target` and cuts the first connection after `cut` bytes from the sender.
+async fn cutting_proxy(target: std::net::SocketAddr, cut: u64) -> std::net::SocketAddr {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = l.local_addr().unwrap();
+    tokio::spawn(async move {
+        let mut first = true;
+        loop {
+            let Ok((c, _)) = l.accept().await else { return };
+            let fault = first;
+            first = false;
+            tokio::spawn(async move {
+                let s = tokio::net::TcpStream::connect(target).await.unwrap();
+                let (mut cr, mut cw) = c.into_split();
+                let (mut sr, mut sw) = s.into_split();
+                let up = tokio::spawn(async move {
+                    let mut buf = vec![0u8; 65536];
+                    let mut total = 0u64;
+                    loop {
+                        let n = match cr.read(&mut buf).await {
+                            Ok(0) | Err(_) => break,
+                            Ok(n) => n,
+                        };
+                        if fault && total + n as u64 >= cut {
+                            let _ = sw.write_all(&buf[..(cut - total) as usize]).await;
+                            break;
+                        }
+                        total += n as u64;
+                        if sw.write_all(&buf[..n]).await.is_err() {
+                            break;
+                        }
+                    }
+                    let _ = sw.shutdown().await;
+                });
+                let _ = tokio::io::copy(&mut sr, &mut cw).await;
+                up.abort();
+            });
+        }
+    });
+    addr
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn dropped_send_reconnects_and_resumes_by_itself() {
+    let (a, ui_a, _ta) = app("Alpha PC", 0, 54230).await;
+    let (b, _ui_b, tb) = app("Beta PC", 0, 54230).await;
+    let src = tempfile::tempdir().unwrap();
+    let data: Vec<u8> = (0..(24u32 << 20)).map(|i| (i.wrapping_mul(2654435761) >> 13) as u8).collect();
+    std::fs::write(src.path().join("big.bin"), &data).unwrap();
+    let target: std::net::SocketAddr = format!("127.0.0.1:{}", b.receive_port()).parse().unwrap();
+    let proxy = cutting_proxy(target, 8 << 20).await;
+
+    let tid = a.send(None, Some(proxy.to_string()), vec![src.path().join("big.bin")], None).unwrap();
+    assert!(wait_for(|| !b.snapshot()["offers"].as_array().unwrap().is_empty(), 10).await, "no offer on Beta");
+    b.respond(&tid, true, false);
+
+    // The cut connection shows as reconnecting, then finishes by itself with no new question on Beta.
+    assert!(
+        wait_for(|| ui_a.0.lock().unwrap().iter().any(|(e, v)| e == "nb-state" && v["state"]["transfers"].as_array().is_some_and(|t| t.iter().any(|x| x["status"] == "reconnecting"))), 30).await,
+        "never showed reconnecting"
+    );
+    assert!(wait_for(|| a.snapshot()["history"].as_array().unwrap().iter().any(|h| h["id"] == tid.as_str()), 60).await, "{}", a.snapshot());
+    let h = a.snapshot()["history"][0].clone();
+    assert_eq!(h["outcome"], "completed", "{h}");
+    assert!(b.snapshot()["offers"].as_array().unwrap().is_empty());
+    assert_eq!(std::fs::read(tb.path().join("Nearbox/big.bin")).unwrap(), data);
+    assert!(wait_for(|| b.snapshot()["history"][0]["outcome"] == "completed", 10).await, "{}", b.snapshot()["history"]);
+    // Beta keeps the approval across a restart (approved.json).
+    assert!(std::fs::read_to_string(tb.path().join("data/approved.json")).unwrap().contains(&tid));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn stopping_a_reconnect_keeps_it_resumable() {
+    let (a, _ui_a, _ta) = app("Alpha PC", 0, 54231).await;
+    let (b, _ui_b, _tb) = app("Beta PC", 0, 54231).await;
+    let src = tempfile::tempdir().unwrap();
+    std::fs::write(src.path().join("big.bin"), vec![3u8; 20 << 20]).unwrap();
+    let target: std::net::SocketAddr = format!("127.0.0.1:{}", b.receive_port()).parse().unwrap();
+    let proxy = cutting_proxy(target, 6 << 20).await;
+    let tid = a.send(None, Some(proxy.to_string()), vec![src.path().join("big.bin")], None).unwrap();
+    assert!(wait_for(|| !b.snapshot()["offers"].as_array().unwrap().is_empty(), 10).await);
+    // Beta goes away right after accepting, so reconnecting can't succeed.
+    b.respond(&tid, true, false);
+    assert!(wait_for(|| a.snapshot()["transfers"].as_array().unwrap().iter().any(|t| t["status"] == "reconnecting"), 30).await);
+    b.update_settings(json!({"receive_mode": "off"})).await.unwrap();
+    drop(b);
+    assert!(a.cancel(&tid, true));
+    assert!(wait_for(|| a.snapshot()["history"].as_array().unwrap().iter().any(|h| h["id"] == tid.as_str()), 5).await);
+    let h = a.snapshot()["history"][0].clone();
+    assert_eq!(h["outcome"], "paused");
+    assert_eq!(h["resumable"], true);
+    assert!(a.snapshot()["transfers"].as_array().unwrap().is_empty());
+}

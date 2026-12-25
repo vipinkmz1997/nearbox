@@ -193,11 +193,29 @@ pub type EventTx = tokio::sync::mpsc::UnboundedSender<Event>;
 pub struct Control {
     pub token: CancellationToken,
     pub pause: Arc<std::sync::atomic::AtomicBool>,
+    /// A newer connection for the same transfer took over (the old one is stale): end quietly.
+    pub superseded: Arc<std::sync::atomic::AtomicBool>,
+    /// Device on the other end (empty when unknown), so only that device can take a transfer over.
+    pub peer: Arc<str>,
 }
 
 impl Control {
     pub fn new() -> Self {
-        Control { token: CancellationToken::new(), pause: Arc::new(std::sync::atomic::AtomicBool::new(false)) }
+        Self::for_peer("")
+    }
+    pub fn for_peer(peer: &str) -> Self {
+        Control {
+            token: CancellationToken::new(),
+            pause: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            superseded: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            peer: Arc::from(peer),
+        }
+    }
+    pub fn is_superseded(&self) -> bool {
+        self.superseded.load(std::sync::atomic::Ordering::SeqCst)
+    }
+    fn same(&self, other: &Control) -> bool {
+        Arc::ptr_eq(&self.pause, &other.pause)
     }
     pub fn cancel(&self, pause: bool) {
         self.pause.store(pause, std::sync::atomic::Ordering::SeqCst);
@@ -224,8 +242,36 @@ impl Controls {
         self.0.lock().unwrap().insert(id.to_string(), c.clone());
         c
     }
+    pub fn register_for(&self, id: &str, peer: &str) -> Control {
+        let c = Control::for_peer(peer);
+        self.0.lock().unwrap().insert(id.to_string(), c.clone());
+        c
+    }
     pub fn remove(&self, id: &str) {
         self.0.lock().unwrap().remove(id);
+    }
+    /// Removes `id` only if it still belongs to `c` (a newer session may have registered since).
+    pub fn remove_same(&self, id: &str, c: &Control) {
+        let mut m = self.0.lock().unwrap();
+        if m.get(id).is_some_and(|x| x.same(c)) {
+            m.remove(id);
+        }
+    }
+    pub fn contains(&self, id: &str) -> bool {
+        self.0.lock().unwrap().contains_key(id)
+    }
+    /// The same device reconnected for a transfer that is still running here (its old connection
+    /// died without us noticing yet): stop the old session quietly, keeping its partial data.
+    /// Returns true if there was one.
+    pub fn take_over(&self, id: &str, peer: &str) -> bool {
+        match self.0.lock().unwrap().get(id) {
+            Some(c) if &*c.peer == peer => {
+                c.superseded.store(true, std::sync::atomic::Ordering::SeqCst);
+                c.cancel(true);
+                true
+            }
+            _ => false,
+        }
     }
     /// Cancel (or pause) a running transfer. Returns false if it isn't running.
     pub fn cancel(&self, id: &str, pause: bool) -> bool {

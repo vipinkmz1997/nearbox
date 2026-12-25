@@ -61,7 +61,7 @@ data class TransferUi(
     val peerId: String,
     val peerName: String,
     val peerDev: DevType,
-    /** connecting | waiting | transferring */
+    /** connecting | waiting | transferring | reconnecting */
     val status: String,
     val sas: String? = null,
     val bytesDone: Long = 0,
@@ -102,6 +102,24 @@ data class SyncUi(
 /** Text that just arrived, shown once on screen. */
 data class ReceivedText(val from: String, val text: String, val copied: Boolean)
 
+/** A send that lost its connection and is reconnecting by itself. */
+private class Reconnect(
+    val items: List<PickedItem>, val dirs: List<String>, val host: String, val port: Int,
+    val peerId: String, val name: String, val dev: DevType, @Volatile var deadline: Long,
+) {
+    @Volatile var next = 0L
+    @Volatile var attempts = 0
+    @Volatile var stuck = 0
+    @Volatile var running = false
+}
+
+/** A send whose connection drops keeps reconnecting for this long after it last moved data. */
+const val RECONNECT_WINDOW_MS = 10 * 60_000L
+/** Give up early if this many reconnects in a row reach the other device but move nothing. */
+private const val RECONNECT_MAX_STUCK = 4
+private fun backoff(attempts: Int) = when (attempts) { 0 -> 2_000L; 1 -> 4_000L; 2 -> 8_000L; else -> 15_000L }
+private fun approvalKey(peerId: String, transferId: String) = "$peerId:$transferId"
+
 /** Everything the app does, independent of screens. One instance per process. */
 class Engine(private val ctx: Context) : EngineListener {
     val identity: Identity = Identity.loadOrCreate(File(ctx.filesDir, "identity"))
@@ -141,8 +159,13 @@ class Engine(private val ctx: Context) : EngineListener {
     @Volatile private var syncRetryAfter = 0L
     private val synced: MutableSet<String> = java.util.Collections.synchronizedSet(prefs.loadSynced())
     private val ticker = Executors.newSingleThreadScheduledExecutor { r -> Thread(r, "nearbox-sync").apply { isDaemon = true } }
-    private val approved = ConcurrentHashMap.newKeySet<String>()
+    /** "sender id:transfer id" the user accepted (kept 7 days), so resuming needs no new approval. */
+    private val approved = ConcurrentHashMap<String, Long>(prefs.loadApproved())
     private val sendMeta = ConcurrentHashMap<String, Triple<List<PickedItem>, String, Int>>()
+    private val sendDirs = ConcurrentHashMap<String, List<String>>()
+    private val reconnect = ConcurrentHashMap<String, Reconnect>()
+    /** Reports for these sends are final (stopped by the user, or reconnecting gave up). */
+    private val noRetry = ConcurrentHashMap.newKeySet<String>()
     private var receiver: Receiver? = null
     private var discovery: Discovery? = null
     private var multicastLock: WifiManager.MulticastLock? = null
@@ -153,6 +176,8 @@ class Engine(private val ctx: Context) : EngineListener {
         _sync.value = SyncUi(synced = synced.size)
         // Folder sync checks the folder every 20 s while Nearbox is looking for devices.
         ticker.scheduleWithFixedDelay({ runCatching { if (discovery != null) maybeSync() } }, 20, 20, TimeUnit.SECONDS)
+        // Interrupted sends reconnect by themselves.
+        ticker.scheduleWithFixedDelay({ runCatching { reconnectTick() } }, 1, 1, TimeUnit.SECONDS)
         updateShortcuts()
     }
 
@@ -224,6 +249,8 @@ class Engine(private val ctx: Context) : EngineListener {
         for (m in manual.value.values) if (m.id !in seen) list.add(m.copy(trusted = m.id in trusted))
         list.sortWith(compareBy<Device>({ !it.trusted }, { it.name.lowercase() }))
         _devices.value = list
+        // A device that came back: reconnect its interrupted sends now.
+        reconnect.values.forEach { rc -> if (before.none { it.id == rc.peerId && it.receiving } && list.any { it.id == rc.peerId && it.receiving }) rc.next = 0 }
         // The sync device just came nearby: copy what's new right away.
         prefs.settings.value.sync?.let { c ->
             if (before.none { it.id == c.deviceId && it.receiving } && list.any { it.id == c.deviceId && it.receiving }) io.execute { maybeSync() }
@@ -308,6 +335,11 @@ class Engine(private val ctx: Context) : EngineListener {
         sendTo(device.ip, device.port, expectedOf(device), device.token, device.name, device.dev, items, emptyDirs, transferId)
     }
 
+    /** Sends the same files to several devices at once: each gets its own transfer, progress and answer. */
+    fun sendMany(devices: List<Device>, items: List<PickedItem>, emptyDirs: List<String> = emptyList()) {
+        devices.forEach { send(it, items, emptyDirs) }
+    }
+
     private fun expectedOf(d: Device) = if (d.manual && d.id.startsWith("manual-")) null else d.id
 
     /** Sends text (for example the clipboard). It lands on the other device's clipboard. */
@@ -325,8 +357,12 @@ class Engine(private val ctx: Context) : EngineListener {
         emptyDirs: List<String>, transferId: String, text: String? = null, sync: String? = null,
     ) {
         val kind = if (sync != null) "sync" else if (text != null && items.isEmpty()) "text" else "files"
-        _transfers.update { it + (transferId to TransferUi(transferId, true, expectedId ?: "", name, dev, "connecting", bytesTotal = items.sumOf { i -> i.size }, filesTotal = items.size, kind = kind)) }
+        // A reconnect keeps showing how far it got.
+        val before = _transfers.value[transferId]?.takeIf { it.status == "reconnecting" }
+        _transfers.update { it + (transferId to TransferUi(transferId, true, expectedId ?: "", name, dev, "connecting", bytesDone = before?.bytesDone ?: 0,
+            bytesTotal = items.sumOf { i -> i.size }, filesDone = before?.filesDone ?: 0, filesTotal = items.size, kind = kind)) }
         sendMeta[transferId] = Triple(items, host, port)
+        sendDirs[transferId] = emptyDirs
         val control = controls.register(transferId)
         refreshServices()
         io.execute {
@@ -434,7 +470,40 @@ class Engine(private val ctx: Context) : EngineListener {
     }
 
     fun cancel(id: String, pause: Boolean) {
-        if (!controls.cancel(id, pause)) respond(id, accept = false, remember = false)
+        if (controls.cancel(id, pause)) return
+        if (stopReconnect(id, if (pause) Outcome.Paused else Outcome.Cancelled)) return
+        respond(id, accept = false, remember = false)
+    }
+
+    // ---------------- reconnecting ----------------
+
+    /** Ends a send that is waiting to reconnect, with [outcome] in the history. */
+    private fun stopReconnect(id: String, outcome: Outcome): Boolean {
+        val rc = reconnect[id] ?: return false
+        if (rc.running) return false
+        reconnect.remove(id)
+        noRetry.add(id)
+        val v = _transfers.value[id] ?: return false
+        onFinished(TransferReport(id, Direction.SEND, PeerInfo(v.peerId, v.peerName, v.peerDev, ""), outcome, emptyList(), v.bytesTotal, 0, 0))
+        return true
+    }
+
+    /** Every second: retries sends whose connection dropped, and gives up on old ones. */
+    private fun reconnectTick() {
+        if (reconnect.isEmpty()) return
+        val now = System.currentTimeMillis()
+        for ((id, rc) in reconnect.entries.toList()) {
+            if (rc.running) continue
+            if (now >= rc.deadline) { stopReconnect(id, Outcome.Failed("The connection was lost and didn't come back.")); continue }
+            if (now < rc.next) continue
+            rc.running = true
+            rc.attempts++
+            // Nearby again: use its current address. Otherwise try the last one (discovery can be
+            // blocked, or paused in the background, while the device is still reachable).
+            val d = _devices.value.firstOrNull { it.id == rc.peerId && it.receiving }
+            // Always check it is the same device as before.
+            sendTo(d?.ip ?: rc.host, d?.port ?: rc.port, rc.peerId.ifEmpty { null }, d?.token, rc.name, rc.dev, rc.items, rc.dirs, id)
+        }
     }
 
     // ---------------- receiving ----------------
@@ -444,7 +513,11 @@ class Engine(private val ctx: Context) : EngineListener {
         _offers.update { l -> l.filter { it.id != id } }
         Notifications.cancelOffer(ctx, id)
         if (accept) {
-            approved.add(id)
+            if (offer != null) {
+                approved[approvalKey(offer.peer.id, id)] = System.currentTimeMillis()
+                if (approved.size > 500) approved.values.removeIf { it < System.currentTimeMillis() - APPROVED_KEEP_MS }
+                prefs.saveApproved(HashMap(approved))
+            }
             if (remember && offer != null && prefs.settings.value.trusted.none { it.id == offer.peer.id }) {
                 prefs.update { it.copy(trusted = it.trusted + Trusted(offer.peer.id, offer.peer.name, offer.peer.dev, auto)) }
                 rebuildDevices(); updateShortcuts()
@@ -460,7 +533,7 @@ class Engine(private val ctx: Context) : EngineListener {
         if (s.receiveMode == "off" || (s.receiveMode == "trusted" && !trusted)) { offer.respond(false); return }
         recvKind[offer.transferId] = if (offer.sync != null) "sync" else if (offer.text != null && offer.files.isEmpty()) "text" else "files"
         // Resuming a transfer the user already accepted, or a trusted device let in without asking.
-        if (offer.transferId in approved || t?.autoAccept == true) { offer.respond(true); return }
+        if (approved.containsKey(approvalKey(offer.peer.id, offer.transferId)) || t?.autoAccept == true) { offer.respond(true); return }
         responders[offer.transferId] = offer.respond
         val ui = OfferUi(offer.transferId, offer.peer, offer.sas, trusted, offer.qrVerified, offer.files.size, offer.totalBytes,
             offer.alreadyHaveBytes, offer.files.take(6).map { it.path }, offer.text?.take(2000), offer.text?.length ?: 0, offer.sync)
@@ -497,10 +570,35 @@ class Engine(private val ctx: Context) : EngineListener {
 
     override fun onFinished(r: TransferReport) {
         val view = _transfers.value[r.transferId]
+        // The connection dropped after the other device had accepted: keep the transfer on screen and
+        // reconnect by itself. The receiver keeps what arrived, so it continues where it stopped.
+        val finalReport = noRetry.remove(r.transferId)
+        val o0 = r.outcome
+        val m0 = sendMeta[r.transferId]
+        if (r.direction == Direction.SEND && !finalReport && o0 is Outcome.Failed && view != null && m0 != null) {
+            val retrying = reconnect.containsKey(r.transferId)
+            val accepted = view.status == "transferring"
+            if ((accepted || retrying) && view.kind == "files" && m0.first.isNotEmpty() && r.transferId != syncTid && !o0.message.contains("identity changed")) {
+                val now = System.currentTimeMillis()
+                val rc = reconnect.getOrPut(r.transferId) {
+                    Reconnect(m0.first, sendDirs[r.transferId] ?: emptyList(), m0.second, m0.third, view.peerId, view.peerName, view.peerDev, now + RECONNECT_WINDOW_MS)
+                }
+                rc.running = false
+                if (r.bytesTransferred > 0) { rc.deadline = now + RECONNECT_WINDOW_MS; rc.stuck = 0 } else if (accepted) rc.stuck++
+                if (now < rc.deadline && rc.stuck < RECONNECT_MAX_STUCK) {
+                    rc.next = now + backoff(rc.attempts)
+                    _transfers.update { it + (r.transferId to view.copy(status = "reconnecting", speedBps = 0.0, sas = null)) }
+                    refreshServices()
+                    return
+                }
+            }
+        }
+        val resumed = reconnect.remove(r.transferId) != null
         _transfers.update { it - r.transferId }
         _offers.update { l -> l.filter { it.id != r.transferId } }
         val meta = sendMeta.remove(r.transferId)
-        val (outcome, detail) = when (val o = r.outcome) {
+        sendDirs.remove(r.transferId)
+        var (outcome, detail) = when (val o = r.outcome) {
             Outcome.Completed -> "completed" to null
             Outcome.Partial -> "partial" to null
             is Outcome.Declined -> "declined" to o.reason
@@ -508,6 +606,7 @@ class Engine(private val ctx: Context) : EngineListener {
             Outcome.Paused -> "paused" to null
             is Outcome.Failed -> "failed" to o.message
         }
+        if (resumed && outcome == "completed") detail = "Picked up where it stopped after the connection dropped."
         val send = r.direction == Direction.SEND
         val peerName = r.peer?.name ?: view?.peerName ?: "Unknown device"
         val isSync = r.transferId == syncTid

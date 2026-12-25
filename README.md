@@ -43,8 +43,14 @@ and your own devices no longer need a tap. Switch it off or forget a device in *
 device to copy it to. New files go across whenever both are nearby and Nearbox is open. Use
 **Pause** and **Resume** to stop and start it. Nothing is deleted on either side.
 
-Pause and resume from the transfer list. If the Wi-Fi drops, press **Retry** and it carries on
-from where it stopped.
+**Send to several devices at once.** Pick more than one device (Ctrl+click on the PC, or tap the
+circle on each device card on the phone), then send. Each device gets its own copy, its own
+progress bar and its own Accept, and if one says no or goes away the others carry on.
+
+**Transfers pick up where they stopped.** If the Wi-Fi drops in the middle of a big file, the
+transfer shows **Reconnecting** and carries on by itself when the other device is back, from where
+it stopped, with no new Accept needed. Every file is checked when it arrives, so a resumed file is
+exactly the same as the original. You can also **Pause** and **Resume** from the transfer list.
 
 **Phone to phone:** two Android phones with Nearbox on the same Wi-Fi can send to each other the
 same way. With no Wi-Fi around, one phone taps **Connect directly → Start a hotspot here** and

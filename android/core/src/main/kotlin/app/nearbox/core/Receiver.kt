@@ -142,6 +142,13 @@ class Receiver(
         if (!pending.add(peerId)) { decline("busy"); return null }
         var pendingKey: String? = peerId
 
+        // The sender reconnected after its connection dropped, while our side of the old connection
+        // hasn't noticed yet: end the old session (keeping its data) before looking at what we hold.
+        if (controls.takeOver(transferId, peerId)) {
+            val until = System.currentTimeMillis() + 5000
+            while (controls.contains(transferId) && System.currentTimeMillis() < until) Thread.sleep(40)
+        }
+
         val st = store()
         val session = st.open(peerId, transferId, files, dirs, sync != null)
         val existing = files.indices.map { runCatching { session.existing(it) }.getOrElse { Existing.None } }.toMutableList()
@@ -193,10 +200,12 @@ class Receiver(
                 else -> mapOf("o" to 0L)
             }
         }))
-        val control = controls.register(transferId)
+        val control = controls.register(transferId, peerId)
         listener.onStarted(transferId, p.peer, Direction.RECEIVE, total, files.size)
         val meter = Meter(transferId, Direction.RECEIVE, total, files.size, listener)
         control.onCancel {
+            // A newer connection took over: this one is dead, just close it.
+            if (control.superseded) { closeQuietly(sock); return@onCancel }
             // Tell the sender; the receive loop then drains briefly before the socket closes, so the
             // message isn't lost to a connection reset. A stuck connection is closed after a grace period.
             runCatching { w.msg(mapOf("t" to "cancel", "reason" to if (control.pause) "pause" else "user")) }
@@ -210,7 +219,7 @@ class Receiver(
             if (allOk) session.complete()
             outcome = if (allOk) Outcome.Completed else Outcome.Partial
         } catch (e: Throwable) {
-            if (control.cancelled) {
+            if (control.cancelled && !control.superseded) {
                 val end = System.currentTimeMillis() + 2000
                 while (System.currentTimeMillis() < end) {
                     when (val f = r.next(100)) { is Frame.Data -> f.release(); is Frame.End -> break; else -> {} }
@@ -224,10 +233,16 @@ class Receiver(
             }
         } finally {
             control.onCancel(null)
-            controls.remove(transferId)
+        }
+        if (control.superseded) {
+            // The newer connection carries on with this transfer and reports the outcome.
+            controls.remove(transferId, control)
+            return pendingKey
         }
         meter.emit(true)
         listener.onFinished(report(outcome, results, meter.transferred, meter.elapsedMs))
+        // Removed only after the report, so a reconnecting sender that waits for this session sees events in order.
+        controls.remove(transferId, control)
         return pendingKey
     }
 
