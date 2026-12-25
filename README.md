@@ -32,6 +32,9 @@ when Android asks. To update from an older test build, uninstall the old one fir
 Pause and resume from the transfer list. If the Wi-Fi drops, press **Retry** and it carries on
 from where it stopped.
 
+**Phone to phone:** two Android phones with Nearbox on the same Wi-Fi can send to each other the
+same way. This is the newest part and has had the least real-world testing.
+
 **No shared Wi-Fi?** Use **Connect directly**: the PC can start its own small Wi-Fi network
 and show a QR code for the phone to scan, or the phone can start a hotspot for the PC to join.
 

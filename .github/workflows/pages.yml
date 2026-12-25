@@ -5,7 +5,7 @@ name: pages
 on:
   push:
     branches: [main]
-    paths: ["site/**", ".github/workflows/pages.yml"]
+    paths: ["site/**", ".github/workflows/pages.yml", "tools/ui-preview/shoot-site.mjs"]
   workflow_dispatch:
 
 permissions:
@@ -32,3 +32,23 @@ jobs:
           git add -A
           git commit -q -m "Publish site"
           git push -f "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" gh-pages
+
+  screenshots:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Render the site on a desktop and a phone
+        run: |
+          npm init -y > /dev/null && npm install playwright@1 > /dev/null 2>&1 && npx playwright install --with-deps chromium > /dev/null 2>&1
+          node tools/ui-preview/shoot-site.mjs /tmp/site-screens
+      - name: Publish to the site-preview branch
+        run: |
+          cd /tmp/site-screens
+          git init -q -b site-preview
+          git config user.name "vipinkmz1997" && git config user.email "369550488+vipinkmz1997@users.noreply.github.com"
+          git add . && git commit -qm "Site screenshots"
+          git push -qf "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" site-preview
