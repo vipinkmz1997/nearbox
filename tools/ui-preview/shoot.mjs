@@ -14,9 +14,8 @@ for (const scene of ["home", "empty", "offer", "home-dark", "offer-dark", "offer
   if (scene.includes("settings")) await p.click("#settingsBtn");
   if (scene.startsWith("multi")) {
     // Pick both devices: click the first, Ctrl+click the second.
-    const cards = await p.$$(".device");
-    await cards[0].click();
-    await cards[1].click({ modifiers: ["Control"] });
+    await p.locator(".device").nth(0).click();
+    await p.locator(".device").nth(1).click({ modifiers: ["Control"] });
     await p.mouse.move(5, 5);
     await p.waitForTimeout(300);
     const title = await p.textContent("#dropTitle");
