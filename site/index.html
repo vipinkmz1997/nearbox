@@ -1,0 +1,207 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Nearbox: send files between your PC and phone, offline</title>
+<meta name="description" content="Nearbox moves files between a Windows PC and Android phones over Wi-Fi, directly and encrypted. No internet, no cloud, no account.">
+<meta property="og:title" content="Nearbox">
+<meta property="og:description" content="Send files between your Windows PC and Android phone. Directly, encrypted, offline.">
+<meta property="og:image" content="logo.png">
+<meta name="theme-color" content="#eef2fb" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#0c1024" media="(prefers-color-scheme: dark)">
+<link rel="icon" type="image/png" href="favicon.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wdth,wght@12..96,75..100,400..800&family=Instrument+Sans:wght@400;500;600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<a class="skip" href="#download">Skip to downloads</a>
+
+<header class="top">
+  <a class="brand" href="./" aria-label="Nearbox home">
+    <img src="logo.png" alt="" width="36" height="36">
+    <span>Nearbox</span>
+  </a>
+  <nav aria-label="Main">
+    <a href="#how">How it works</a>
+    <a href="#install">Install</a>
+    <a href="https://github.com/vipinkmz1997/nearbox">Source code</a>
+  </nav>
+</header>
+
+<main>
+  <section class="hero" id="download">
+    <div class="hero-copy">
+      <h1>Send it across the room, not across the internet.</h1>
+      <p class="lede">Nearbox moves files between your Windows PC and your Android phone over Wi-Fi, straight from one device to the other and encrypted on the way. No cloud, no account, no cable.</p>
+
+      <div class="downloads">
+        <a class="dl dl-win" data-os="windows" href="https://raw.githubusercontent.com/vipinkmz1997/nearbox/main/downloads/Nearbox-Setup.exe" download="Nearbox-Setup.exe">
+          <svg class="dl-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5.5 10.5 4.4v7.1H3zM11.5 4.3 21 3v8.5h-9.5zM3 12.5h7.5v7.1L3 18.5zM11.5 12.5H21V21l-9.5-1.3z"/></svg>
+          <span class="dl-text">
+            <span class="dl-title">Download for Windows</span>
+            <span class="dl-meta">Windows 10 and 11, <span data-size="Nearbox-Setup.exe">2.3 MB</span> installer</span>
+          </span>
+        </a>
+        <a class="dl dl-android" data-os="android" href="https://raw.githubusercontent.com/vipinkmz1997/nearbox/main/downloads/Nearbox.apk" download="Nearbox.apk">
+          <svg class="dl-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M17.6 9.4l1.7-3a.4.4 0 0 0-.7-.4l-1.7 3a10.6 10.6 0 0 0-9.8 0l-1.7-3a.4.4 0 1 0-.7.4l1.7 3A9.8 9.8 0 0 0 1.5 17h21a9.8 9.8 0 0 0-4.9-7.6zM7 14.2a1.1 1.1 0 1 1 0-2.2 1.1 1.1 0 0 1 0 2.2zm10 0a1.1 1.1 0 1 1 0-2.2 1.1 1.1 0 0 1 0 2.2z"/></svg>
+          <span class="dl-text">
+            <span class="dl-title">Download for Android</span>
+            <span class="dl-meta">Android 10 and newer, <span data-size="Nearbox.apk">3.7 MB</span> APK</span>
+          </span>
+        </a>
+      </div>
+      <p class="build" id="build">Free and open source. Both files are rebuilt and tested on every change.</p>
+    </div>
+
+    <figure class="beam" aria-label="A file travelling from a PC to a phone and being checked piece by piece">
+      <svg viewBox="0 0 560 420" role="img" aria-hidden="true">
+        <defs>
+          <linearGradient id="arcGrad" x1="0" x2="1">
+            <stop offset="0" style="stop-color: var(--indigo)"/>
+            <stop offset="1" style="stop-color: var(--sky)"/>
+          </linearGradient>
+        </defs>
+        <!-- radio waves above the arc -->
+        <path class="wave w1" d="M150 214 A130 130 0 0 1 430 214"/>
+        <path class="wave w2" d="M110 214 A170 170 0 0 1 470 214"/>
+        <!-- the beam -->
+        <path id="arc" class="arc" d="M182 236 A108 108 0 0 1 398 236"/>
+        <path id="arcFill" class="arc-fill" d="M182 236 A108 108 0 0 1 398 236"/>
+        <g id="packets"></g>
+
+        <!-- PC -->
+        <g class="device pc">
+          <rect x="40" y="236" width="196" height="124" rx="12"/>
+          <rect class="screen" x="52" y="248" width="172" height="100" rx="5"/>
+          <path class="stand" d="M110 360h56l8 22h-72z"/>
+          <rect class="base" x="86" y="382" width="104" height="8" rx="4"/>
+          <g class="file-card" transform="translate(58 270)">
+            <rect width="160" height="56" rx="8"/>
+            <rect class="file-badge" x="10" y="12" width="26" height="32" rx="4"/>
+            <text class="file-name" x="46" y="26" id="fileName">trip-video.mp4</text>
+            <text class="file-size" x="46" y="42" id="fileSize">1.4 GB</text>
+          </g>
+        </g>
+
+        <!-- Phone -->
+        <g class="device phone">
+          <rect x="400" y="200" width="112" height="196" rx="18"/>
+          <rect class="screen" x="410" y="214" width="92" height="168" rx="10"/>
+          <rect class="notch" x="440" y="206" width="32" height="4" rx="2"/>
+          <text class="ph-label" x="420" y="242">Receiving</text>
+          <text class="ph-pct" x="420" y="276" id="pct">0%</text>
+          <rect class="ph-track" x="420" y="290" width="72" height="6" rx="3"/>
+          <rect class="ph-bar" x="420" y="290" width="0" height="6" rx="3" id="bar"/>
+          <g id="checks" transform="translate(420 312)"></g>
+          <text class="ph-status" x="420" y="368" id="status">Verifying</text>
+        </g>
+      </svg>
+      <figcaption>Every piece is checked on arrival. The file only appears when all of it matches.</figcaption>
+    </figure>
+  </section>
+
+  <section class="nothing" aria-label="What Nearbox doesn't use">
+    <p>Nothing sits between your devices.</p>
+    <ul>
+      <li><s>Internet connection</s></li>
+      <li><s>Cloud upload</s></li>
+      <li><s>Account or sign-in</s></li>
+      <li><s>USB cable</s></li>
+    </ul>
+  </section>
+
+  <section class="how" id="how">
+    <h2>How a transfer works</h2>
+    <ol class="steps">
+      <li>
+        <h3>Open Nearbox on both</h3>
+        <p>Your PC and phone find each other on the same Wi-Fi within a few seconds.</p>
+      </li>
+      <li>
+        <h3>Pick the device, drop your files</h3>
+        <p>The first time, both screens show the same 6-digit code, so you know you're sending to the right device.</p>
+      </li>
+      <li>
+        <h3>Tap Accept on the other side</h3>
+        <p>The receiver sees who is sending what. Nothing is written to disk before Accept.</p>
+      </li>
+      <li>
+        <h3>Each file is checked, then saved</h3>
+        <p>A file appears under its real name only once its fingerprint matches. If the connection drops, send again and it carries on from where it stopped.</p>
+      </li>
+    </ol>
+  </section>
+
+  <section class="details" aria-labelledby="details-h">
+    <h2 id="details-h">The details that matter</h2>
+    <dl>
+      <div>
+        <dt>Private by design</dt>
+        <dd>Every transfer runs over TLS 1.3, with keys each device makes for itself on first run. Your files never pass through a server, because there isn't one.</dd>
+      </div>
+      <div>
+        <dt>No shared Wi-Fi? Still fine</dt>
+        <dd>The PC can start its own small Wi-Fi network and show a QR code for the phone to scan, or the phone can start a hotspot for the PC to join.</dd>
+      </div>
+      <div>
+        <dt>Big files are the point</dt>
+        <dd>Files stream disk to disk through a small buffer. In tests the engine moves 1 GB in about two seconds and uses around 11 MB of memory, so your Wi-Fi sets the pace.</dd>
+      </div>
+      <div>
+        <dt>Small and native</dt>
+        <dd>The Windows app is written in Rust and uses the WebView already built into Windows. The Android app is Kotlin with Jetpack Compose. Both installers are under 4 MB.</dd>
+      </div>
+      <div>
+        <dt>Pause, resume, retry</dt>
+        <dd>Pause a transfer, switch Wi-Fi off, come back later. Sending again picks up where it left off instead of starting over.</dd>
+      </div>
+      <div>
+        <dt>Nothing gets overwritten</dt>
+        <dd>Send the same photo twice and you get photo (1).jpg next to the original. Folders keep their structure.</dd>
+      </div>
+    </dl>
+  </section>
+
+  <section class="install" id="install">
+    <h2>Installing</h2>
+    <p class="install-lede">Nearbox isn't in the Microsoft Store or Google Play yet, so both systems ask you to confirm once.</p>
+    <div class="install-grid">
+      <div class="install-col">
+        <h3>On Windows</h3>
+        <ol>
+          <li>Run <strong>Nearbox-Setup.exe</strong>.</li>
+          <li>If Windows says it protected your PC, click <strong>More info</strong>, then <strong>Run anyway</strong>. This shows because the installer isn't code-signed yet.</li>
+          <li>Allow administrator access once. The installer uses it to add one firewall rule so your phone can reach the PC.</li>
+        </ol>
+      </div>
+      <div class="install-col">
+        <h3>On Android</h3>
+        <ol>
+          <li>Download <strong>Nearbox.apk</strong> on the phone itself and open it.</li>
+          <li>When Android asks, allow <strong>Install unknown apps</strong> for your browser or Files app.</li>
+          <li>Updating from an older test build? Uninstall the old one first, since each build is currently signed with its own key.</li>
+        </ol>
+      </div>
+    </div>
+    <details class="hashes" id="hashes">
+      <summary>Check the files you downloaded (SHA-256)</summary>
+      <p>Compare these with <code>certutil -hashfile Nearbox-Setup.exe SHA256</code> on Windows.</p>
+      <dl>
+        <div><dt>Nearbox-Setup.exe</dt><dd><code data-sha="Nearbox-Setup.exe">Loading…</code></dd></div>
+        <div><dt>Nearbox.apk</dt><dd><code data-sha="Nearbox.apk">Loading…</code></dd></div>
+      </dl>
+    </details>
+  </section>
+</main>
+
+<footer class="foot">
+  <p>Nearbox is open source. Read the <a href="https://github.com/vipinkmz1997/nearbox">code</a>, the <a href="https://github.com/vipinkmz1997/nearbox/blob/main/docs/protocol.md">protocol</a> or the <a href="https://github.com/vipinkmz1997/nearbox/blob/main/docs/testing-guide.md">testing guide</a>.</p>
+  <a class="brand small" href="#download"><img src="logo.png" alt="" width="24" height="24"><span>Nearbox</span></a>
+</footer>
+
+<script src="main.js" defer></script>
+</body>
+</html>
