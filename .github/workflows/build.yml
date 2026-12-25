@@ -110,7 +110,7 @@ jobs:
         run: |
           cd /tmp/screens
           git init -q && git checkout -q -b ui-preview
-          git config user.name "nearbox-ci" && git config user.email "ci@nearbox.invalid"
+          git config user.name "vipinkmz1997" && git config user.email "369550488+vipinkmz1997@users.noreply.github.com"
           git add . && git commit -qm "UI screenshots for ${GITHUB_SHA::7}"
           git push -qf "https://x-access-token:${{ github.token }}@github.com/${GITHUB_REPOSITORY}.git" ui-preview
 
@@ -139,7 +139,7 @@ jobs:
               -sigalg SHA256withECDSA -validity 10000 -storepass nearbox-build -keypass nearbox-build \
               -dname "CN=Nearbox" > /dev/null 2>&1
             echo "NEARBOX_KEYSTORE_PASSWORD=nearbox-build" >> "$GITHUB_ENV"
-            echo "::warning::No NEARBOX_KEYSTORE_B64 secret: this APK has a one-off signing key (see docs/android-signing.md)"
+            echo "::warning::No NEARBOX_KEYSTORE_B64 secret: this APK has a one-off signing key"
           fi
           echo "NEARBOX_KEYSTORE=$RUNNER_TEMP/nearbox.jks" >> "$GITHUB_ENV"
           echo "NEARBOX_VERSION_CODE=$GITHUB_RUN_NUMBER" >> "$GITHUB_ENV"
@@ -207,7 +207,7 @@ jobs:
           [ -d /tmp/ashots ] || exit 0
           cd /tmp/ashots
           git init -q && git checkout -q -b android-preview
-          git config user.name "nearbox-ci" && git config user.email "ci@nearbox.invalid"
+          git config user.name "vipinkmz1997" && git config user.email "369550488+vipinkmz1997@users.noreply.github.com"
           git add . && git commit -qm "Android screenshots for ${GITHUB_SHA::7}" || exit 0
           git push -qf "https://x-access-token:${{ github.token }}@github.com/${GITHUB_REPOSITORY}.git" android-preview
 
@@ -248,21 +248,21 @@ jobs:
           cat > downloads/README.md <<MD
           # Latest Nearbox builds
 
-          Built automatically from commit \`${GITHUB_SHA::7}\` on $(date -u '+%Y-%m-%d %H:%M UTC'), after all tests passed.
+          Updated on $(date -u '+%Y-%m-%d'), after all tests passed.
 
           | File | For | Size | SHA-256 |
           |---|---|---|---|
           | [Nearbox-Setup.exe](Nearbox-Setup.exe) | Windows 10 (21H2+) / 11, 64-bit | ${EXE_MB} MB | \`${EXE_SHA}\` |
           | [Nearbox.apk](Nearbox.apk) | Android 10 and newer | ${APK_MB} MB | \`${APK_SHA}\` |
 
-          Open a file above and press the download button (or "View raw"). How to install and what
-          to try first: [docs/testing-guide.md](../docs/testing-guide.md).
+          Open a file above and press the download button. How to install and what to try first:
+          [testing guide](../docs/testing-guide.md).
           MD
           sed -i 's/^          //' downloads/README.md
-          git config user.name "nearbox-ci" && git config user.email "ci@nearbox.invalid"
+          git config user.name "vipinkmz1997" && git config user.email "369550488+vipinkmz1997@users.noreply.github.com"
           git add downloads
           git diff --cached --quiet && exit 0
-          git commit -qm "Update downloads to ${GITHUB_SHA::7} [skip ci]"
+          git commit -qm "Update downloads [skip ci]"
           git push -q origin HEAD:main
 
   release:

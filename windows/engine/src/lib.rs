@@ -1,4 +1,4 @@
-//! Nearbox transfer engine (protocol v1, see `docs/protocol.md`).
+//! Nearbox transfer engine (protocol v1).
 //!
 //! The engine is UI-agnostic: the Windows app (Tauri) and the `nearbox-cli`
 //! test tool both drive it through [`Event`]s and the functions in

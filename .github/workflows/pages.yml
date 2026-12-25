@@ -27,8 +27,8 @@ jobs:
           # New file names each publish, so browsers don't keep an old style.css or main.js.
           sed -i "s/?v=dev/?v=${GITHUB_SHA::7}/g" index.html
           git init -q -b gh-pages
-          git config user.name "nearbox-ci"
-          git config user.email "nearbox-ci@users.noreply.github.com"
+          git config user.name "vipinkmz1997"
+          git config user.email "369550488+vipinkmz1997@users.noreply.github.com"
           git add -A
-          git commit -q -m "Publish site from ${GITHUB_SHA::7}"
+          git commit -q -m "Publish site"
           git push -f "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" gh-pages

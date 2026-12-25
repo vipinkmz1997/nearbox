@@ -9,8 +9,8 @@ About 15 minutes. You need: a Windows 10 (21H2+) or 11 PC, an Android 10+ phone,
 
 1. In the repository, open the **downloads** folder and download `Nearbox-Setup.exe`
    (open it, then press the download button). The folder always holds the newest build.
-2. Run it. Windows SmartScreen will say it doesn't recognise the app, because the build isn't
-   code-signed (a certificate costs money): click **More info → Run anyway**.
+2. Run it. Windows SmartScreen will say it doesn't recognise the app, because the installer isn't
+   code-signed yet: click **More info → Run anyway**.
 3. The installer asks for administrator permission once. It uses it to install for all users
    and to add one Windows Firewall rule so the phone can reach Nearbox.
 
@@ -21,8 +21,7 @@ About 15 minutes. You need: a Windows 10 (21H2+) or 11 PC, an Android 10+ phone,
 2. Allow "Install unknown apps" for your browser or Files app when Android asks.
 3. Open Nearbox and allow notifications (used for incoming files and progress).
 
-> Until a signing key is added (see `android-signing.md`), each build has its own key: to
-> install a newer build, uninstall the old one first.
+> To install a newer test build over an older one, uninstall the old one first.
 
 ## 2. First tests (same Wi-Fi) — try these first
 

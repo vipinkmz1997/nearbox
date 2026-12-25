@@ -14,7 +14,7 @@
     win.classList.add("primary");
   }
 
-  // Live build details: exact sizes, build date, commit and SHA-256 from the downloads folder.
+  // Live details: exact sizes, date and SHA-256 of the current downloads.
   const fmtMB = (bytes) => `${(bytes / 1e6).toFixed(1)} MB`;
   fetch(`https://api.github.com/repos/${REPO}/contents/downloads?ref=main`)
     .then((r) => (r.ok ? r.json() : Promise.reject()))
@@ -28,27 +28,22 @@
   fetch(`${RAW}README.md`, { cache: "no-cache" })
     .then((r) => (r.ok ? r.text() : Promise.reject()))
     .then((md) => {
-      const m = md.match(/commit `([0-9a-f]{6,40})` on (\d{4}-\d{2}-\d{2})/);
+      const m = md.match(/on (\d{4}-\d{2}-\d{2})/);
       if (m) {
-        const date = new Date(`${m[2]}T00:00:00Z`).toLocaleDateString(undefined, {
+        const date = new Date(`${m[1]}T00:00:00Z`).toLocaleDateString(undefined, {
           day: "numeric", month: "long", year: "numeric", timeZone: "UTC",
         });
-        const build = document.getElementById("build");
-        build.textContent = `Free and open source. Latest build from ${date}, `;
-        const a = document.createElement("a");
-        a.href = `https://github.com/${REPO}/commit/${m[1]}`;
-        a.textContent = `commit ${m[1]}`;
-        build.append(a, ", tested before release.");
+        document.getElementById("build").textContent = `Free to use. Latest version from ${date}, tested before it went up.`;
       }
       for (const name of ["Nearbox-Setup.exe", "Nearbox.apk"]) {
         const esc = name.replace(/[.]/g, "\\.");
         const h = md.match(new RegExp(`${esc}\\][^\\n]*\`([0-9a-f]{64})\``));
         const el = document.querySelector(`[data-sha="${name}"]`);
-        if (el) el.textContent = h ? h[1] : "See the downloads folder on GitHub";
+        if (el) el.textContent = h ? h[1] : "Not available right now";
       }
     })
     .catch(() => {
-      document.querySelectorAll("[data-sha]").forEach((el) => (el.textContent = "See the downloads folder on GitHub"));
+      document.querySelectorAll("[data-sha]").forEach((el) => (el.textContent = "Not available right now"));
     });
 
   // The beam: pieces of a file travel PC -> phone and get checked one by one.
