@@ -37,6 +37,37 @@ impl Ui for TauriUi {
             let _ = t.set_tooltip(Some(format!("Nearbox: new message from {from}")));
         }
     }
+    fn open_mirror(&self, id: &str, name: &str, url: &str, w: u32, h: u32) {
+        let app = self.0.clone();
+        let label = format!("mirror-{id}");
+        let init = format!("window.__NB_MIRROR = {};", json!({ "id": id, "u": url, "n": name }));
+        let title = format!("{name} · Nearbox");
+        let (w, h) = (w.max(1) as f64, h.max(1) as f64);
+        tauri::async_runtime::spawn(async move {
+            if app.get_webview_window(&label).is_some() {
+                return;
+            }
+            // Fit the phone's picture in most of the screen, keeping its shape.
+            let (mut max_w, mut max_h) = (1600.0, 900.0);
+            if let Ok(Some(m)) = app.primary_monitor() {
+                let s = m.size().to_logical::<f64>(m.scale_factor());
+                max_w = s.width * 0.9;
+                max_h = s.height * 0.85;
+            }
+            let scale = (max_w / w).min(max_h / h).min(1.0);
+            let built = tauri::WebviewWindowBuilder::new(&app, &label, tauri::WebviewUrl::App("mirror.html".into()))
+                .title(title)
+                .initialization_script(&init)
+                .inner_size((w * scale).max(320.0), (h * scale).max(320.0))
+                .min_inner_size(240.0, 240.0)
+                .center()
+                .focused(true)
+                .build();
+            if let Err(e) = built {
+                log::warn!("can't open the mirroring window: {e}");
+            }
+        });
+    }
 }
 
 /// Paths after `--send` (Explorer's "Send with Nearbox" passes the selected items).
@@ -229,6 +260,28 @@ async fn open_link(url: String) -> Res<()> {
 }
 
 #[tauri::command]
+async fn mirror_stop(st: State<'_, AppState>, id: String) -> Res<bool> {
+    Ok(st.app.mirror_stop(&id))
+}
+
+/// Full screen and close for a mirroring window (the window that calls it).
+#[tauri::command]
+async fn mirror_window(window: tauri::WebviewWindow, action: String) -> Res<()> {
+    if !window.label().starts_with("mirror-") {
+        return Err("not a mirroring window".into());
+    }
+    match action.as_str() {
+        "fullscreen" => {
+            let on = window.is_fullscreen().unwrap_or(false);
+            window.set_fullscreen(!on).map_err(|e| e.to_string())
+        }
+        "exit-fullscreen" => window.set_fullscreen(false).map_err(|e| e.to_string()),
+        "close" => window.close().map_err(|e| e.to_string()),
+        _ => Err("unknown action".into()),
+    }
+}
+
+#[tauri::command]
 async fn cancel(st: State<'_, AppState>, id: String, pause: bool) -> Res<bool> {
     Ok(st.app.cancel(&id, pause))
 }
@@ -365,6 +418,15 @@ fn main() {
             Ok(())
         })
         .on_window_event(|window, event| {
+            if let Some(id) = window.label().strip_prefix("mirror-") {
+                // Closing a phone's screen stops the mirroring.
+                if let WindowEvent::Destroyed = event {
+                    if let Some(st) = window.app_handle().try_state::<AppState>() {
+                        st.app.mirror_stop(id);
+                    }
+                }
+                return;
+            }
             // Closing the window keeps Nearbox in the tray so it can still receive.
             if let WindowEvent::CloseRequested { api, .. } = event {
                 let _ = window.hide();
@@ -403,7 +465,9 @@ fn main() {
             room_start,
             room_stop,
             room_info,
-            open_link
+            open_link,
+            mirror_stop,
+            mirror_window
         ])
         .run(tauri::generate_context!())
         .expect("error while running Nearbox");

@@ -138,4 +138,41 @@ for _ in $(seq 1 30); do kill -0 $RECEIVER 2>/dev/null || break; sleep 1; done
 kill -0 $RECEIVER 2>/dev/null && fail "PC never received the text: $(cat "$W/recv2.log")"
 grep -q 'note from the phone' "$W/recv2.log" || fail "text didn't arrive: $(cat "$W/recv2.log")"
 echo "   ok: text shared from another app reached the PC"
+log "phone -> PC: show the phone's screen on the PC"
+"$CLI" receive --dir "$W/pc-inbox" --port 54001 --once --watch --stop-mirror-after 10 --identity "$W/pc-id" --name "CI-PC" > "$W/mirror.log" 2>&1 &
+RECEIVER=$!
+adb shell pm grant $PKG android.permission.RECORD_AUDIO 2>/dev/null || true
+# Lets the test skip Android's "start sharing your screen?" question where the system allows that.
+adb shell appops set $PKG PROJECT_MEDIA allow 2>/dev/null || true
+adb shell input keyevent KEYCODE_BACK; sleep 1
+adb shell am start -W -n $PKG/.MainActivity > /dev/null
+sleep 2
+tap_text "Screen" || fail "no Screen button"
+for _ in $(seq 1 25); do
+  grep -q mirror-started "$W/mirror.log" && break
+  # Android's own question, when it still asks: pick the whole screen and start.
+  adb shell uiautomator dump /sdcard/ui.xml > /dev/null 2>&1 || true
+  adb pull /sdcard/ui.xml "$W/ui.xml" > /dev/null 2>&1 || true
+  if grep -q 'text="A single app"' "$W/ui.xml" 2>/dev/null; then tap_text "A single app" || true; sleep 1; tap_text "Entire screen" || true; sleep 1; continue; fi
+  for b in "Start now" "Start" "Share screen"; do grep -q "text=\"$b\"" "$W/ui.xml" 2>/dev/null && { tap_text "$b" || true; break; }; done
+  sleep 1
+done
+shot "mirror-asked"
+grep -q mirror-started "$W/mirror.log" || fail "the PC never got the screen: $(cat "$W/mirror.log")"
+sleep 4
+shot "mirror-live"
+for _ in $(seq 1 30); do kill -0 $RECEIVER 2>/dev/null || break; sleep 1; done
+kill -0 $RECEIVER 2>/dev/null && { kill $RECEIVER; fail "mirroring didn't end: $(cat "$W/mirror.log")"; }
+python3 -I - "$W/mirror.log" <<'PY' || fail "the PC didn't get a picture stream: $(cat "$W/mirror.log")"
+import json, sys
+v = [json.loads(l) for l in open(sys.argv[1]) if l.startswith("{")]
+view = [e for e in v if e.get("event") == "mirror-view"][-1]
+start = [e for e in v if e.get("event") == "mirror-started"][-1]
+print("   PC got:", start["info"], "pictures", view["video"], "key frames", view["keys"], "sound packets", view["audio"], "end", view["end"])
+assert view["config"] >= 1 and view["keys"] >= 1 and view["video"] >= 20, view
+PY
+sleep 2
+adb shell pidof $PKG > /dev/null || fail "the app stopped after mirroring"
+shot "mirror-ended"
+echo "   ok: the phone's screen streamed to the PC engine and stopped when the PC stopped it"
 echo "ANDROID E2E PASSED"

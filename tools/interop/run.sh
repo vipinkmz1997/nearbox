@@ -108,4 +108,22 @@ for dir in rust-to-kotlin kotlin-to-rust; do
   [ ! -e "$W/in-s-$dir/Trip (1)" ] || fail "sync made a second folder"
   echo "   ok: text arrived intact; sync merged into the same folder"
 done
+echo "== screen mirroring: phone engine (Kotlin) to PC engine (Rust)"
+timeout 60 $RUST receive --dir "$W/in-m" --port 54106 --once --watch --identity "$W/id-mrx" > "$W/m.rx" 2>/dev/null &
+wait_listen "$W/m.rx"
+$JVM mirror-send --to 127.0.0.1:54106 --secs 3 --stop --identity "$W/id-mtx" > "$W/m.tx" 2>/dev/null || fail "mirror send failed: $(cat "$W/m.tx")"
+wait
+sent=$(field "$W/m.tx" mirror-sent "d['sent_pictures']")
+seen=$(field "$W/m.rx" mirror-view "d['video']")
+[ "$(field "$W/m.rx" mirror-view "d['config']")" = "1" ] || fail "parameter sets didn't reach the viewer: $(cat "$W/m.rx")"
+[ "$sent" -gt 60 ] && [ "$seen" -ge $((sent - 31)) ] || fail "viewer got $seen of $sent pictures"
+[ "$(field "$W/m.rx" mirror-view "d['audio']")" -gt 60 ] || fail "sound didn't reach the viewer"
+[ "$(field "$W/m.rx" mirror-ended "d['reason']")" = "finished" ] || fail "end not reported"
+[ "$(field "$W/m.tx" connected "d['sas']")" = "$(field "$W/m.rx" offer "d['sas']")" ] || fail "pairing codes differ"
+timeout 60 $RUST receive --dir "$W/in-m" --port 54107 --once --stop-mirror-after 1 --identity "$W/id-mrx" > "$W/m2.rx" 2>/dev/null &
+wait_listen "$W/m2.rx"
+$JVM mirror-send --to 127.0.0.1:54107 --secs 6 --identity "$W/id-mtx" > "$W/m2.tx" 2>/dev/null || true
+wait
+[ "$(field "$W/m2.tx" ended "d['reason']")" = "stopped on the PC" ] || fail "phone didn't notice the PC stopping: $(cat "$W/m2.tx")"
+echo "   ok: $seen pictures, sound and the end reached the viewer; stopping on the PC stops the phone"
 echo "ALL INTEROP TESTS PASSED"

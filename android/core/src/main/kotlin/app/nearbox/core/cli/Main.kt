@@ -100,8 +100,40 @@ fun main(args: Array<String>) {
             out(mapOf("event" to "finished", "report" to report(r)))
             exitProcess(if (r.outcome == Outcome.Completed) 0 else 1)
         }
+        "mirror-send" -> {
+            // Streams made-up pictures and sound like a phone mirroring its screen (tools/interop).
+            val to = arg("--to") ?: error("--to HOST:PORT")
+            val secs = (arg("--secs") ?: "3").toLong()
+            val fps = (arg("--fps") ?: "30").toLong()
+            val stopHere = flag("--stop")
+            val s = try {
+                app.nearbox.core.MirrorSession.open(id, local, app.nearbox.core.MirrorRequest(to.substringBeforeLast(':'), to.substringAfterLast(':').toInt(),
+                    expectedId = arg("--expect"), width = 1080, height = 2400, audio = true), object : app.nearbox.core.MirrorListener {
+                    override fun onConnected(peer: PeerInfo, sas: String) = out(mapOf("event" to "connected", "sas" to sas, "peer" to peer.name))
+                    override fun onEnded(reason: String, byPeer: Boolean) = out(mapOf("event" to "ended", "reason" to reason, "by_peer" to byPeer))
+                }, Control())
+            } catch (e: Exception) {
+                out(mapOf("event" to "failed", "error" to e.message)); exitProcess(1)
+            }
+            out(mapOf("event" to "accepted"))
+            s.video(true, false, 0, byteArrayOf(0, 0, 0, 1, 0x67, 0x64, 0, 0x28, 0, 0, 0, 1, 0x68, 0xee.toByte()))
+            val t0 = System.nanoTime()
+            var n = 0L
+            while (!s.isEnded && (System.nanoTime() - t0) / 1_000_000_000L < secs) {
+                val pts = n * 1_000_000L / fps
+                val key = n % fps == 0L
+                s.video(false, key, pts, byteArrayOf(0, 0, 0, 1, if (key) 0x65 else 0x41) + ByteArray(if (key) 30_000 else 3_000) { n.toByte() })
+                s.audio(pts, ByteArray((48_000 / fps * 4).toInt()))
+                n++
+                Thread.sleep(1000 / fps)
+            }
+            Thread.sleep(300)
+            out(mapOf("event" to "mirror-sent", "video" to n, "sent_pictures" to s.sentPictures, "dropped" to s.queue.dropped, "ended" to s.isEnded))
+            if (stopHere || !s.isEnded) s.stop()
+            Thread.sleep(800)
+        }
         else -> {
-            System.err.println("usage: nearbox-jvm id|receive|send ...")
+            System.err.println("usage: nearbox-jvm id|receive|send|mirror-send ...")
             exitProcess(2)
         }
     }

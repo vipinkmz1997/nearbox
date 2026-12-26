@@ -1,11 +1,12 @@
-Nearbox 0.4.1
+Nearbox 0.5.0
 
 New in this build:
 
-- **Share with a room**: open a room from your PC or phone and show its code. Everyone nearby
-  scans it with their phone camera and picks the files they want in the browser, no app needed.
-- **Offline chat**: quick messages to nearby phones and PCs, with a conversation per device.
+- **Phone screen on the PC**: tap **Screen** on the phone and pick the PC. The phone's screen and
+  sound play in a window on the PC with very little delay, over your own Wi-Fi or direct link.
+  View only.
 
+Also in 0.4: share with a room (files for everyone nearby, in the browser) and offline chat.
 Also in 0.3.0: transfers that resume by themselves and sending to several devices at once.
 Also in 0.2.0: share from any app, text and clipboard, trusted devices, phone to phone without
 Wi-Fi, and folder sync.

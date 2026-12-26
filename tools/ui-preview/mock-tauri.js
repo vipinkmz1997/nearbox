@@ -14,7 +14,8 @@
       { id: "ef".repeat(32), name: "Galaxy Tab S9", dev: "android", ip: "192.168.1.51", port: 53870, trusted: false, manual: false, receiving: true,
         room: scene === "home" ? { name: "Physics class notes", url: "http://192.168.1.51:53872/r/" + "a".repeat(32) + "/", files: 12 } : null },
     ],
-    offers: scene === "offer-text" ? [{ id: "7".repeat(32), peer_id: "cd".repeat(32), peer_name: "Pixel 8", peer_dev: "android", peer_short_id: "cdcd-cdcd", sas: "000000", trusted: true, qr_verified: false, files: 0, bytes: 0, have_bytes: 0, sample: [], folders: [], text: "https://maps.app.goo.gl/abc123 meet here at 7", text_len: 45, sync: null }]
+    offers: scene === "offer-mirror" ? [{ id: "9".repeat(32), peer_id: "ef".repeat(32), peer_name: "Galaxy Tab S9", peer_dev: "android", peer_short_id: "efef-efef", sas: "530118", trusted: false, qr_verified: false, files: 0, bytes: 0, have_bytes: 0, sample: [], folders: [], text: null, text_len: 0, sync: null, mirror: true }]
+      : scene === "offer-text" ? [{ id: "7".repeat(32), peer_id: "cd".repeat(32), peer_name: "Pixel 8", peer_dev: "android", peer_short_id: "cdcd-cdcd", sas: "000000", trusted: true, qr_verified: false, files: 0, bytes: 0, have_bytes: 0, sample: [], folders: [], text: "https://maps.app.goo.gl/abc123 meet here at 7", text_len: 45, sync: null }]
       : scene.startsWith("offer") ? [{ id: "1".repeat(32), peer_id: "ef".repeat(32), peer_name: "Galaxy Tab S9", peer_dev: "android", peer_short_id: "efef-efef", sas: "482913", trusted: false, qr_verified: false, files: 14, bytes: 1834000000, have_bytes: 0, sample: ["Goa trip/IMG_2041.jpg", "Goa trip/IMG_2042.jpg", "Goa trip/VID_2043.mp4", "Goa trip/IMG_2044.jpg", "Goa trip/IMG_2045.jpg", "Goa trip/IMG_2046.jpg"], folders: ["Goa trip"], text: null, text_len: 0, sync: null }] : [],
     transfers: scene === "empty" ? [] : [
       { id: "2".repeat(32), direction: "send", peer_id: "cd".repeat(32), peer_name: "Pixel 8", peer_dev: "android", status: "transferring", sas: null, bytes_done: 1288000000, bytes_total: 2140000000, files_done: 2, files_total: 5, current_file: "Videos/Wedding 4K.mp4", speed_bps: 61400000 },
@@ -34,6 +35,7 @@
       status: { running: null, last_ms: now - 2 * 60000, last_files: 4, synced: 1284, error: null } },
     hotspot: null, hotspot_supported: true,
     chats: scene === "empty" ? [] : [{ peer_id: "cd".repeat(32), name: "Pixel 8", dev: "android", unread: 2, last: "On my way, 5 min", last_out: false, time_ms: now - 60000, online: true }],
+    mirrors: scene === "mirror" ? [{ id: "a".repeat(32), peer_id: "cd".repeat(32), peer_name: "Pixel 8", w: 1080, h: 2400, audio: true, url: "", started_ms: now - 3 * 60000 }] : [],
     room: scene === "room" ? { name: "Team offsite photos", files: 248, bytes: 3120000000 } : null,
     app: { version: "0.4.0", built: Math.floor(now / 1000) - 3600 },
   };

@@ -13,7 +13,7 @@ android {
         minSdk = 29
         targetSdk = 35
         versionCode = (System.getenv("NEARBOX_VERSION_CODE") ?: "1").toInt()
-        versionName = System.getenv("NEARBOX_VERSION_NAME") ?: "0.4.1"
+        versionName = System.getenv("NEARBOX_VERSION_NAME") ?: "0.5.0"
         // Shown in Settings next to the version.
         buildConfigField("long", "BUILD_TIME", "${System.currentTimeMillis()}L")
     }

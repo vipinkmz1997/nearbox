@@ -9,13 +9,21 @@ use crate::messages::Msg;
 
 pub const T_JSON: u8 = 1;
 pub const T_DATA: u8 = 2;
+/// Screen mirroring: `kind u8 | flags u8 | pts u64 BE (microseconds) | data`.
+pub const T_MEDIA: u8 = 3;
 pub const MAX_JSON: usize = 16 << 20;
 pub const MAX_DATA: usize = 1 << 20;
+/// Largest media frame (a key frame of a high-bitrate screen).
+pub const MAX_MEDIA: usize = 4 << 20;
+/// Bytes before the media data.
+pub const MEDIA_HDR: usize = 10;
 
 pub enum Frame {
     Msg(Msg),
     /// Data was read into the caller's buffer; value is its length.
     Data(usize),
+    /// A media frame was read into the caller's buffer; value is its length (header included).
+    Media(usize),
 }
 
 pub async fn write_msg<W: AsyncWrite + Unpin>(w: &mut W, m: &Msg) -> Result<()> {
@@ -60,6 +68,13 @@ pub async fn read_frame<R: AsyncRead + Unpin>(r: &mut R, buf: &mut [u8]) -> Resu
             r.read_exact(&mut buf[..len]).await?;
             Ok(Frame::Data(len))
         }
+        T_MEDIA => {
+            if len < MEDIA_HDR || len > MAX_MEDIA || len > buf.len() {
+                return proto("bad media frame length");
+            }
+            r.read_exact(&mut buf[..len]).await?;
+            Ok(Frame::Media(len))
+        }
         t => proto(format!("unknown frame type {t}")),
     }
 }
@@ -71,6 +86,24 @@ pub async fn read_msg<R: AsyncRead + Unpin>(r: &mut R, secs: u64, what: &'static
         Err(_) => Err(Error::Timeout(what)),
         Ok(Err(e)) => Err(e),
         Ok(Ok(Frame::Msg(m))) => Ok(m),
-        Ok(Ok(Frame::Data(_))) => proto("unexpected data"),
+        Ok(Ok(Frame::Data(_) | Frame::Media(_))) => proto("unexpected data"),
     }
+}
+
+/// Writes one media frame (screen mirroring).
+pub async fn write_media<W: AsyncWrite + Unpin>(w: &mut W, kind: u8, flags: u8, pts_us: u64, data: &[u8]) -> Result<()> {
+    let len = MEDIA_HDR + data.len();
+    if len > MAX_MEDIA {
+        return proto("media frame too large");
+    }
+    let mut hdr = [0u8; 5 + MEDIA_HDR];
+    hdr[0] = T_MEDIA;
+    hdr[1..5].copy_from_slice(&(len as u32).to_be_bytes());
+    hdr[5] = kind;
+    hdr[6] = flags;
+    hdr[7..15].copy_from_slice(&pts_us.to_be_bytes());
+    w.write_all(&hdr).await?;
+    w.write_all(data).await?;
+    w.flush().await?;
+    Ok(())
 }

@@ -383,7 +383,7 @@ async fn malicious_paths_are_rejected() {
         write_msg(&mut wr, &Msg::Hello { v: 1, name: "evil".into(), dev: "pc".into(), commit: Some(crypto::sha256_hex(&na)), nonce: None, token: None }).await.unwrap();
         let _ = read_msg(&mut rd, 5, "hello").await.unwrap();
         write_msg(&mut wr, &Msg::Reveal { nonce: hex::encode(na) }).await.unwrap();
-        write_msg(&mut wr, &Msg::Offer { id: "0".repeat(32), files: vec![WireFile { p: evil.into(), s: 4, m: 0 }], dirs: vec![], text: None, sync: None, chat: false }).await.unwrap();
+        write_msg(&mut wr, &Msg::Offer { id: "0".repeat(32), files: vec![WireFile { p: evil.into(), s: 4, m: 0 }], dirs: vec![], text: None, sync: None, chat: false, mirror: None }).await.unwrap();
         match read_msg(&mut rd, 5, "answer").await.unwrap() {
             Msg::Decline { reason } => assert_eq!(reason, "invalid", "{evil}"),
             m => panic!("{evil}: expected decline, got {}", m.name()),
@@ -708,4 +708,138 @@ async fn room_serves_files_with_ranges() {
     }
     assert_eq!(r.stats.downloads.load(std::sync::atomic::Ordering::Relaxed), 3);
     assert_eq!(r.stats.visitor_count(), 1);
+}
+
+/// Reads a mirror stream from the hub like the viewer window: (kind, flags, data) per packet.
+fn read_view(url: &str, want: usize) -> Vec<(u8, u8, Vec<u8>)> {
+    use std::io::{Read, Write};
+    let rest = url.strip_prefix("http://").unwrap();
+    let (host, path) = rest.split_once('/').unwrap();
+    let mut c = std::net::TcpStream::connect(host).unwrap();
+    c.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    write!(c, "GET /{path} HTTP/1.1\r\nHost: {host}\r\n\r\n").unwrap();
+    let mut all = Vec::new();
+    let mut buf = [0u8; 65536];
+    let mut out = Vec::new();
+    let mut body_at = None;
+    while out.len() < want {
+        let n = c.read(&mut buf).unwrap();
+        if n == 0 {
+            break;
+        }
+        all.extend_from_slice(&buf[..n]);
+        if body_at.is_none() {
+            if let Some(p) = all.windows(4).position(|w| w == b"\r\n\r\n") {
+                assert!(all.starts_with(b"HTTP/1.1 200"), "{}", String::from_utf8_lossy(&all));
+                body_at = Some(p + 4);
+                all.drain(..p + 4);
+            } else {
+                continue;
+            }
+        }
+        while all.len() >= 4 {
+            let len = u32::from_be_bytes([all[0], all[1], all[2], all[3]]) as usize;
+            if all.len() < 4 + len {
+                break;
+            }
+            out.push((all[4], all[5], all[14..4 + len].to_vec()));
+            all.drain(..4 + len);
+        }
+    }
+    out
+}
+
+#[tokio::test]
+async fn mirror_streams_to_the_viewer_and_either_side_can_stop() {
+    use nearbox_engine::messages::MirrorOffer;
+    use nearbox_engine::mirror::{MirrorSender, FLAG_KEY, KIND_AUDIO, KIND_CONFIG, KIND_END, KIND_INFO, KIND_VIDEO};
+    let id = Arc::new(Identity::generate().unwrap());
+    let tmp = tempfile::tempdir().unwrap();
+    let local = Arc::new(RwLock::new(LocalInfo { name: "PC".into(), dev: DevType::Pc, receive_dir: tmp.path().into(), ..Default::default() }));
+    let (tx, mut ev) = mpsc::unbounded_channel();
+    let controls = Controls::default();
+    let r = receiver::start(id.clone(), local, tx, controls.clone(), 0).await.unwrap();
+    let addr: SocketAddr = format!("127.0.0.1:{}", r.port).parse().unwrap();
+    let decline_next = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let (url_tx, mut urls) = mpsc::unbounded_channel();
+    let (end_tx, mut ends) = mpsc::unbounded_channel();
+    let d2 = decline_next.clone();
+    tokio::spawn(async move {
+        while let Some(e) = ev.recv().await {
+            match e {
+                Event::Offer(o) => {
+                    assert!(o.mirror.is_some() && o.files.is_empty());
+                    let d = if d2.swap(false, std::sync::atomic::Ordering::SeqCst) { Decision::Decline } else { Decision::Accept };
+                    let _ = o.responder.send(d);
+                }
+                Event::MirrorStarted { transfer_id, url, info, .. } => {
+                    assert_eq!((info.w, info.h, info.audio), (720, 1280, true));
+                    let _ = url_tx.send((transfer_id, url));
+                }
+                Event::MirrorEnded { reason, .. } => {
+                    let _ = end_tx.send(reason);
+                }
+                _ => {}
+            }
+        }
+    });
+    let phone_id = Identity::generate().unwrap();
+    let phone = LocalInfo { name: "Phone".into(), dev: DevType::Android, ..Default::default() };
+    let offer = MirrorOffer { w: 720, h: 1280, audio: true, rate: 48_000, ch: 2 };
+
+    // Declined: nothing streams.
+    let e = MirrorSender::connect(&phone_id, &phone, addr, Some(&id.device_id), &sender::new_transfer_id(), offer.clone(), None, &Control::new()).await;
+    assert!(matches!(e, Err(nearbox_engine::Error::Declined(_))), "{:?}", e.err());
+
+    // Accepted: a viewer joining late starts at the parameter sets and a key frame.
+    let tid = sender::new_transfer_id();
+    let mut ms = MirrorSender::connect(&phone_id, &phone, addr, Some(&id.device_id), &tid, offer.clone(), None, &Control::new()).await.unwrap();
+    let (got_tid, url) = urls.recv().await.unwrap();
+    assert_eq!(got_tid, tid);
+    ms.send(KIND_CONFIG, 0, 0, b"\0\0\0\x01\x67cfg").await.unwrap();
+    ms.send(KIND_VIDEO, FLAG_KEY, 0, b"\0\0\0\x01\x65key0").await.unwrap();
+    ms.send(KIND_VIDEO, 0, 33_000, b"\0\0\0\x01\x41p1").await.unwrap();
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let view = tokio::task::spawn_blocking(move || read_view(&url, 6));
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    ms.send(KIND_VIDEO, 0, 66_000, b"\0\0\0\x01\x41p2").await.unwrap(); // skipped: the viewer waits for a key frame
+    ms.send(KIND_VIDEO, FLAG_KEY, 99_000, b"\0\0\0\x01\x65key1").await.unwrap();
+    ms.send(KIND_AUDIO, 0, 99_000, &[1, 0, 2, 0]).await.unwrap();
+    ms.send(KIND_VIDEO, 0, 132_000, b"\0\0\0\x01\x41p3").await.unwrap();
+    ms.ping().await.unwrap();
+    ms.finish().await;
+    let got = view.await.unwrap();
+    let kinds: Vec<u8> = got.iter().map(|p| p.0).collect();
+    assert_eq!(kinds, vec![KIND_INFO, KIND_CONFIG, KIND_VIDEO, KIND_AUDIO, KIND_VIDEO, KIND_END], "{got:?}");
+    assert_eq!(got[2].2, b"\0\0\0\x01\x65key1");
+    assert_eq!(got[2].1, FLAG_KEY);
+    assert_eq!(ends.recv().await.unwrap(), "finished");
+
+    // The PC stops it: the phone notices.
+    let tid = sender::new_transfer_id();
+    let mut ms = MirrorSender::connect(&phone_id, &phone, addr, Some(&id.device_id), &tid, offer, None, &Control::new()).await.unwrap();
+    let _ = urls.recv().await.unwrap();
+    ms.send(KIND_VIDEO, FLAG_KEY, 0, b"\0\0\0\x01\x65k").await.unwrap();
+    assert!(controls.cancel(&tid, false));
+    let t0 = std::time::Instant::now();
+    while !ms.is_stopped() && t0.elapsed() < Duration::from_secs(5) {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(ms.is_stopped());
+    assert_eq!(ends.recv().await.unwrap(), "stopped");
+    assert_eq!(nearbox_engine::mirror::hub().active(), 0);
+}
+
+#[test]
+fn annexb_splits_into_pictures() {
+    let mut s = Vec::new();
+    s.extend_from_slice(&[0, 0, 0, 1, 0x67, 1, 0, 0, 1, 0x68, 2]); // SPS, PPS
+    s.extend_from_slice(&[0, 0, 0, 1, 0x65, 0x88, 9]); // IDR slice, first in picture
+    s.extend_from_slice(&[0, 0, 1, 0x65, 0x08, 9]); // second slice of the same picture
+    s.extend_from_slice(&[0, 0, 0, 1, 0x41, 0x88, 7]); // P picture
+    let aus = nearbox_engine::mirror::split_annexb(&s);
+    assert_eq!(aus.len(), 3);
+    assert!(aus[0].0 && !aus[0].1);
+    assert!(!aus[1].0 && aus[1].1 && aus[1].2.len() == 11 + 7 + 6);
+    assert!(!aus[2].0 && !aus[2].1);
 }

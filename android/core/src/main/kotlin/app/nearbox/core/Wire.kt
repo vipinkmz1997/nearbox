@@ -71,6 +71,16 @@ class FrameWriter(out: OutputStream) {
         o.write(b, off, len)
     }
 
+    /** A mirroring frame (type 3): kind, flags, presentation time in microseconds, then the data. */
+    @Synchronized
+    fun media(kind: Int, flags: Int, ptsUs: Long, b: ByteArray, off: Int, len: Int) {
+        header(3, len + 10)
+        o.write(kind); o.write(flags)
+        for (i in 7 downTo 0) o.write((ptsUs ushr (8 * i)).toInt() and 0xff)
+        o.write(b, off, len)
+        o.flush()
+    }
+
     @Synchronized
     fun flush() = o.flush()
 

@@ -65,6 +65,12 @@ device card. Press **Stop sharing** when you're done.
 **Offline chat.** Tap **Chat** (phone) or the message button (PC) to send quick messages to
 nearby devices. The first message from a new device asks once; after that, messages just arrive.
 
+**Show your phone's screen on the PC.** On the phone, tap **Screen** and pick the PC. Android
+asks to allow screen sharing, and the PC asks once whether to show it (with the usual code). The
+screen opens in its own window on the PC, with the phone's sound, smooth enough for videos and
+games on good Wi-Fi. The PC can only watch, not control the phone. Press **Stop** on either side,
+or close the window. It stays on your own Wi-Fi or direct link, never the internet.
+
 **No shared Wi-Fi?** Use **Connect directly**: the PC can start its own small Wi-Fi network
 and show a QR code for the phone to scan, or the phone can start a hotspot for the PC (or another
 phone) to join. Nearbox doesn't turn a hotspot on by itself; it's one tap when you need it.

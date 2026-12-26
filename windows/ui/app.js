@@ -13,6 +13,7 @@ const ICONS = {
   android: '<svg viewBox="0 0 24 24"><rect x="6" y="2" width="12" height="20" rx="3"/><path d="M11 18h2"/></svg>',
   up: '<svg viewBox="0 0 24 24"><path d="M12 19V5M5 12l7-7 7 7"/></svg>',
   down: '<svg viewBox="0 0 24 24"><path d="M12 5v14M19 12l-7 7-7-7"/></svg>',
+  screen: '<svg viewBox="0 0 24 24"><rect x="2" y="4" width="13" height="10" rx="2"/><rect x="15" y="8" width="7" height="13" rx="2"/><path d="M6 18h5"/></svg>',
 };
 
 let S = null; // last state from Rust
@@ -185,6 +186,16 @@ function patchTransferRow(row, t) {
   if (acts.dataset.key !== p.actions) { acts.dataset.key = p.actions; acts.innerHTML = p.actions; }
 }
 
+// Phones showing their screen on this PC (each in its own window).
+function renderMirrors() {
+  const list = (S.mirrors || []).slice().sort((a, b) => a.started_ms - b.started_ms);
+  setHtml($("mirrors"), list.map((m) => `<div class="transfer mirror-row">
+      <div class="t-icon">${ICONS.screen}</div>
+      <div style="min-width:0"><div class="t-title">${esc(m.peer_name)}</div>
+        <div class="t-sub">Screen showing on this PC · view only${m.audio ? ", with sound" : ""} · started ${esc(ago(m.started_ms))}</div></div>
+      <div class="t-actions"><button class="btn small" data-mstop="${esc(m.id)}">Stop</button></div></div>`).join(""));
+}
+
 function renderTransfers() {
   const list = (S.transfers || []).filter((t) => t.kind !== "chat").sort((a, b) => a.id.localeCompare(b.id));
   const box = $("transfers");
@@ -244,12 +255,14 @@ function renderOffer() {
   ov.dataset.id = o.id;
   const folders = o.folders?.length && !o.sync ? `<div class="small muted" style="margin-top:6px">Folders: ${o.folders.map(esc).join(", ")}</div>` : "";
   const isText = o.text != null && o.files === 0;
-  const headline = isText ? `${esc(o.peer_name)} wants to send you text`
+  const headline = o.mirror ? `${esc(o.peer_name)} wants to show its screen on this PC`
+    : isText ? `${esc(o.peer_name)} wants to send you text`
     : o.sync ? `${esc(o.peer_name)} wants to sync ${o.files} new file${o.files === 1 ? "" : "s"} from “${esc(o.sync)}”`
     : `${esc(o.peer_name)} wants to send you ${o.files} file${o.files === 1 ? "" : "s"}`;
-  const body = isText ? `<div class="text-preview">${esc(o.text)}${o.text_len > o.text.length ? "…" : ""}</div><div class="small muted" style="margin-top:6px">It will be copied to your clipboard.</div>`
+  const body = o.mirror ? `<div class="files-box">The phone's screen opens in its own window, with its sound. You can only watch: nothing is saved and this PC can't control the phone.</div>`
+    : isText ? `<div class="text-preview">${esc(o.text)}${o.text_len > o.text.length ? "…" : ""}</div><div class="small muted" style="margin-top:6px">It will be copied to your clipboard.</div>`
     : `<div class="files-box">${o.sample.map((f) => `<div>${esc(f)}</div>`).join("")}${o.files > o.sample.length ? `<div class="muted">and ${o.files - o.sample.length} more…</div>` : ""}</div>`;
-  const sizeLine = isText ? `${o.text_len} characters` : `${fmtBytes(o.bytes)}${o.have_bytes ? ` · ${fmtBytes(o.have_bytes)} already here, will resume` : ""}`;
+  const sizeLine = o.mirror ? "Screen mirroring" : isText ? `${o.text_len} characters` : `${fmtBytes(o.bytes)}${o.have_bytes ? ` · ${fmtBytes(o.have_bytes)} already here, will resume` : ""}`;
   const verify = o.trusted ? `<div class="small muted" style="margin-top:12px">✓ ${esc(o.peer_name)} is a trusted device.</div>`
     : o.qr_verified ? `<div class="small muted" style="margin-top:12px">✓ Connected by scanning this PC's code.</div>`
     : `<div class="codebox"><div><div class="strong">Check this code</div><div class="small muted">It must match the one on ${esc(o.peer_name)}.</div></div><div class="code">${esc(code(o.sas))}</div></div>`;
@@ -259,13 +272,14 @@ function renderOffer() {
       <div class="muted">${sizeLine} · device ${esc(o.peer_short_id)}</div></div></div>
     ${body}
     ${folders}${verify}
-    ${o.trusted ? `<label class="check"><input type="checkbox" id="autoChk" /> Accept from ${esc(o.peer_name)} without asking from now on</label>`
+    ${o.mirror ? `<label class="check"><input type="checkbox" id="rememberChk" /> Remember this phone (its screen then opens without asking)</label>`
+      : o.trusted ? `<label class="check"><input type="checkbox" id="autoChk" /> Accept from ${esc(o.peer_name)} without asking from now on</label>`
       : `<label class="check"><input type="checkbox" id="rememberChk" /> Remember this device</label>
          <label class="check hidden" id="autoRow"><input type="checkbox" id="autoChk" checked /> Accept from it without asking from now on</label>`}
     <div class="row"><button class="btn" id="declineBtn">Decline</button><button class="btn primary" id="acceptBtn">Accept</button></div>`;
   ov.classList.remove("hidden");
   const rem = $("rememberChk");
-  if (rem) rem.onchange = () => $("autoRow").classList.toggle("hidden", !rem.checked);
+  if (rem && $("autoRow")) rem.onchange = () => $("autoRow").classList.toggle("hidden", !rem.checked);
   $("declineBtn").onclick = () => { ov.classList.add("hidden"); invoke("respond", { id: o.id, accept: false, remember: false }); };
   $("acceptBtn").onclick = () => {
     const remember = !!rem?.checked;
@@ -280,6 +294,7 @@ function render() {
   applyTheme();
   renderTop();
   renderDevices();
+  renderMirrors();
   renderTransfers();
   renderOffer();
   renderSync();
@@ -751,4 +766,8 @@ listen("nb-finished", (e) => {
 });
 
 refresh();
-setInterval(() => { if (S) renderTransfers(); }, 30000); // keep "x min ago" fresh
+document.addEventListener("click", (e) => {
+  const b = e.target.closest("[data-mstop]");
+  if (b) invoke("mirror_stop", { id: b.dataset.mstop });
+});
+setInterval(() => { if (S) { renderTransfers(); renderMirrors(); } }, 30000); // keep "x min ago" fresh

@@ -178,6 +178,8 @@ class Engine(private val ctx: Context) : EngineListener {
     private val chatSends = ConcurrentHashMap<String, Pair<String, String>>()
     /** The room this phone is broadcasting. */
     val room = MutableStateFlow<app.nearbox.core.RoomServer?>(null)
+    /** This phone's screen showing on a PC, while it is. */
+    val mirror = MutableStateFlow<MirrorUi?>(null)
     /** The phone's own hotspot ("Connect directly"), if started. */
     val hotspot = MutableStateFlow<Direct.PhoneHotspot?>(null)
     private var receiver: Receiver? = null

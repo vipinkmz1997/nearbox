@@ -95,19 +95,30 @@ jobs:
     name: Windows UI screenshots
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: "20"
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: windows -> target
+      - name: Build the PC engine CLI
+        working-directory: windows
+        run: cargo build --release -p nearbox-engine --bin nearbox-cli
       - name: Render the UI with sample data
         run: |
           sed 's#<script src="app.js"></script>#<script src="../../tools/ui-preview/mock-tauri.js"></script><script src="app.js"></script>#' windows/ui/index.html > windows/ui/preview.html
           npm init -y > /dev/null && npm install playwright@1 > /dev/null 2>&1 && npx playwright install --with-deps chromium > /dev/null 2>&1
           node tools/ui-preview/shoot.mjs /tmp/screens
+      - name: Play a phone screen in the mirroring window
+        run: node tools/ui-preview/mirror-test.mjs windows/target/release/nearbox-cli /tmp/screens
       - name: Publish to the ui-preview branch
+        if: always()
         run: |
+          [ -d /tmp/screens ] || exit 0
           cd /tmp/screens
           git init -q && git checkout -q -b ui-preview
           git config user.name "vipinkmz1997" && git config user.email "369550488+vipinkmz1997@users.noreply.github.com"

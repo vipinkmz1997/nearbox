@@ -12,6 +12,9 @@ impl Ui for TestUi {
     fn emit(&self, event: &str, payload: Value) {
         self.0.lock().unwrap().push((event.to_string(), payload));
     }
+    fn open_mirror(&self, id: &str, name: &str, url: &str, w: u32, h: u32) {
+        self.0.lock().unwrap().push(("open_mirror".into(), json!({ "id": id, "name": name, "url": url, "w": w, "h": h })));
+    }
 }
 
 async fn app(name: &str, tcp: u16, udp: u16) -> (Arc<App>, Arc<TestUi>, tempfile::TempDir) {
@@ -364,4 +367,39 @@ async fn chat_and_room() {
     a.room_stop();
     assert!(a.room_info().is_null());
     assert!(wait_for(|| b.snapshot()["devices"].as_array().unwrap().iter().any(|d| d["id"] == a_id.as_str() && d["room"].is_null()), 8).await);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn mirror_asks_once_then_remembered_phone_opens_the_viewer() {
+    use nearbox_engine::messages::MirrorOffer;
+    use nearbox_engine::mirror::{MirrorSender, FLAG_KEY, KIND_VIDEO};
+    let (pc, ui, _t) = app("Mirror PC", 0, 54260).await;
+    let addr: std::net::SocketAddr = format!("127.0.0.1:{}", pc.receive_port()).parse().unwrap();
+    let phone_id = nearbox_engine::identity::Identity::generate().unwrap();
+    let phone = nearbox_engine::LocalInfo { name: "Pixel".into(), dev: nearbox_engine::DevType::Android, ..Default::default() };
+    let offer = MirrorOffer { w: 1080, h: 2400, audio: true, rate: 48_000, ch: 2 };
+    let control = nearbox_engine::Control::new();
+    let tid = nearbox_engine::sender::new_transfer_id();
+    let (pc2, tid2) = (pc.clone(), tid.clone());
+    let answer = tokio::spawn(async move {
+        assert!(wait_for(|| pc2.snapshot()["offers"].as_array().unwrap().iter().any(|o| o["mirror"] == true && o["id"] == tid2.as_str()), 10).await);
+        pc2.respond(&tid2, true, true);
+    });
+    let mut ms = MirrorSender::connect(&phone_id, &phone, addr, Some(&pc.identity.device_id), &tid, offer.clone(), None, &control).await.unwrap();
+    answer.await.unwrap();
+    assert!(wait_for(|| ui.0.lock().unwrap().iter().any(|(e, v)| e == "open_mirror" && v["id"] == tid.as_str() && v["h"] == 2400), 5).await);
+    assert_eq!(pc.snapshot()["mirrors"].as_array().unwrap().len(), 1);
+    ms.send(KIND_VIDEO, FLAG_KEY, 0, b"\0\0\0\x01\x65k").await.unwrap();
+    // Stop from the PC.
+    assert!(pc.mirror_stop(&tid));
+    assert!(wait_for(|| ms.is_stopped(), 5).await);
+    assert!(wait_for(|| pc.snapshot()["mirrors"].as_array().unwrap().is_empty(), 5).await);
+    // Remembered now: the next time opens straight away, without asking.
+    let tid = nearbox_engine::sender::new_transfer_id();
+    let ms = MirrorSender::connect(&phone_id, &phone, addr, Some(&pc.identity.device_id), &tid, offer, None, &control).await.unwrap();
+    assert!(wait_for(|| ui.0.lock().unwrap().iter().any(|(e, v)| e == "open_mirror" && v["id"] == tid.as_str()), 5).await);
+    ms.finish().await;
+    assert!(wait_for(|| pc.snapshot()["mirrors"].as_array().unwrap().is_empty(), 5).await);
+    // Mirroring leaves no history lines.
+    assert!(pc.snapshot()["history"].as_array().unwrap().is_empty());
 }

@@ -56,6 +56,9 @@ pub enum Msg {
         /// A chat message (with `text`): shown in the conversation, not put on the clipboard.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         chat: bool,
+        /// Screen mirroring: the sender wants to show its screen (no files, no text).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        mirror: Option<MirrorOffer>,
     },
     Accept {
         files: Vec<AcceptFile>,
@@ -79,6 +82,29 @@ pub enum Msg {
         #[serde(default)]
         reason: String,
     },
+    /// Keeps a mirroring connection alive while nothing else is sent.
+    Ping,
+}
+
+/// What a mirroring sender offers: its picture size and whether sound comes too.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct MirrorOffer {
+    pub w: u32,
+    pub h: u32,
+    #[serde(default)]
+    pub audio: bool,
+    /// Audio sample rate (PCM s16le) and channels.
+    #[serde(default = "default_rate")]
+    pub rate: u32,
+    #[serde(default = "default_ch")]
+    pub ch: u32,
+}
+
+fn default_rate() -> u32 {
+    48_000
+}
+fn default_ch() -> u32 {
+    2
 }
 
 impl Msg {
@@ -94,6 +120,7 @@ impl Msg {
             Msg::Fin => "fin",
             Msg::Done { .. } => "done",
             Msg::Cancel { .. } => "cancel",
+            Msg::Ping => "ping",
         }
     }
 }

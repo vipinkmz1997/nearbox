@@ -97,6 +97,9 @@ import app.nearbox.Engine
 import app.nearbox.Format
 import app.nearbox.HistoryItem
 import app.nearbox.MainActivity
+import app.nearbox.MirrorService
+import app.nearbox.MirrorUi
+import app.nearbox.canShowScreen
 import app.nearbox.OfferUi
 import app.nearbox.PickedItem
 import app.nearbox.Picks
@@ -138,6 +141,7 @@ fun NearboxScreen(activity: MainActivity, engine: Engine) {
         var chatWith by remember { mutableStateOf<String?>(null) } // conversation open in the chat sheet
         var roomItems by remember { mutableStateOf<Pending?>(null) } // files picked for a room, waiting for its name
         val roomOpen by engine.room.collectAsStateWithLifecycle()
+        val mirror by engine.mirror.collectAsStateWithLifecycle()
 
         LaunchedEffect(Unit) { engine.messages.collect { snack.showSnackbar(it) } }
         LaunchedEffect(Unit) { engine.receivedText.collect { incomingText = it } }
@@ -215,6 +219,7 @@ fun NearboxScreen(activity: MainActivity, engine: Engine) {
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
                 item { Header(settings.name, engine.identity, receiving, settings.receiveMode, onSettings = { sheet = "settings" }) }
+                mirror?.let { m -> item(key = "mirror") { MirrorCard(m) { MirrorService.stop(ctx) } } }
                 item {
                     Section("Nearby", action = "Connect directly", onAction = { sheet = "connect" }) {
                         DeviceRow(devices, targets().map { it.id }.toSet(),
@@ -237,8 +242,20 @@ fun NearboxScreen(activity: MainActivity, engine: Engine) {
                         onText = { textDraft = ""; sheet = "text" },
                         onRoom = { sheet = "room" },
                         onChat = { chatWith = null; sheet = "chat" },
+                        onScreen = {
+                            val pcs = devices.filter { it.canShowScreen() }
+                            val pick = targets().singleOrNull()?.takeIf { it.canShowScreen() } ?: pcs.singleOrNull()
+                            when {
+                                mirror != null -> scope.launch { snack.showSnackbar("Your screen is showing on ${mirror?.pcName}. Stop it at the top.") }
+                                pick != null -> activity.startMirror(pick)
+                                pcs.isEmpty() -> scope.launch { snack.showSnackbar("Open Nearbox on your PC first. Your screen can show on a PC.") }
+                                else -> sheet = "mirror"
+                            }
+                            Unit
+                        },
                         unread = devices.sumOf { it.unread },
                         roomOpen = roomOpen != null,
+                        mirroring = mirror != null,
                     )
                 }
                 item {
@@ -302,6 +319,13 @@ fun NearboxScreen(activity: MainActivity, engine: Engine) {
             "room" -> ModalBottomSheet(onDismissRequest = { sheet = null; roomItems = null }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
                 RoomSheet(engine, roomItems, onPickFiles = { pickRoomFiles.launch(arrayOf("*/*")) }, onPickFolder = { pickRoomTree.launch(null) },
                     onStart = { name -> roomItems?.let { engine.startRoom(it.items, name) }; roomItems = null })
+            }
+            "mirror" -> ModalBottomSheet(onDismissRequest = { sheet = null }) {
+                PickDeviceSheet(devices.filter { it.canShowScreen() }, 0, title = "Show your screen on…",
+                    note = "The PC can only watch, with your phone's sound. Android asks you each time before it shares the screen.") { d ->
+                    sheet = null
+                    activity.startMirror(d)
+                }
             }
             "pick" -> ModalBottomSheet(onDismissRequest = { sheet = null; pending = null }) {
                 PickDeviceSheet(devices, pending?.items?.size ?: 0) { d ->
@@ -493,6 +517,7 @@ private fun DeviceCard(d: Device, selected: Boolean, showTick: Boolean, onToggle
 private fun SendCard(
     targets: List<Device>, preparing: Boolean, onFiles: () -> Unit, onMedia: () -> Unit, onFolder: () -> Unit, onText: () -> Unit,
     onRoom: () -> Unit = {}, onChat: () -> Unit = {}, unread: Int = 0, roomOpen: Boolean = false,
+    onScreen: () -> Unit = {}, mirroring: Boolean = false,
 ) {
     Surface(shape = RoundedCornerShape(24.dp), color = Color.Transparent, modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.background(BrandGradient).padding(20.dp)) {
@@ -520,7 +545,41 @@ private fun SendCard(
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 SendButton(Glyphs.Room, if (roomOpen) "Room on" else "Room", Modifier.weight(1f), onRoom)
                 SendButton(Glyphs.Chat, if (unread > 0) "Chat ($unread)" else "Chat", Modifier.weight(1f), onChat)
+                SendButton(Glyphs.Screen, if (mirroring) "Screen on" else "Screen", Modifier.weight(1f), onScreen)
             }
+        }
+    }
+}
+
+/** Shown while this phone's screen is mirrored to a PC. */
+@Composable
+private fun MirrorCard(m: MirrorUi, onStop: () -> Unit) {
+    Card {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(40.dp).clip(RoundedCornerShape(12.dp)).background(BrandGradient), contentAlignment = Alignment.Center) {
+                Icon(Glyphs.Screen, null, tint = Color.White)
+            }
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                Text(
+                    when (m.status) {
+                        "live" -> "Showing your screen on ${m.pcName}"
+                        "waiting" -> "Waiting for the OK on ${m.pcName}"
+                        else -> "Connecting to ${m.pcName}…"
+                    },
+                    style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    when (m.status) {
+                        "live" -> if (m.audio) "With sound. Some apps don't allow their sound to be shared." else "Without sound. Allow Nearbox to record audio in Android's settings to add it."
+                        "waiting" -> "Check the code ${Format.code(m.sas)} matches the one on the PC"
+                        else -> "Starting the screen…"
+                    },
+                    style = MaterialTheme.typography.bodySmall, color = LocalExtra.current.muted,
+                )
+            }
+            Spacer(Modifier.width(8.dp))
+            TextButton(onClick = onStop) { Text("Stop", color = Bad) }
         }
     }
 }

@@ -100,18 +100,22 @@ fn check(control: &Control, peer_msgs: &mut mpsc::UnboundedReceiver<Result<Msg>>
     Ok(())
 }
 
-async fn run(
+
+pub(crate) type ClientRd = tokio::io::ReadHalf<tokio_rustls::client::TlsStream<TcpStream>>;
+pub(crate) type ClientWr = tokio::io::WriteHalf<tokio_rustls::client::TlsStream<TcpStream>>;
+
+/// Connects, checks the receiver's identity and runs the pairing exchange. Returns the pairing code.
+pub(crate) async fn connect_and_pair(
     identity: &Identity,
     local: &LocalInfo,
-    req: &SendRequest,
-    tx: Option<&EventTx>,
+    addr: SocketAddr,
+    expected_id: Option<&str>,
+    qr_token: Option<&str>,
     control: &Control,
-    meter: &mut Meter,
-    peer_out: &mut Option<PeerInfo>,
-) -> Result<Vec<FileResult>> {
+) -> Result<(ClientRd, ClientWr, PeerInfo, String)> {
     let tcp = tokio::select! {
         _ = control.token.cancelled() => return Err(Error::Cancelled { pause: control.is_pause() }),
-        r = tokio::time::timeout(Duration::from_secs(10), TcpStream::connect(req.addr)) => match r {
+        r = tokio::time::timeout(Duration::from_secs(10), TcpStream::connect(addr)) => match r {
             Err(_) => return Err(Error::Timeout("the other device to answer")),
             Ok(r) => r?,
         },
@@ -123,9 +127,9 @@ async fn run(
         .map_err(|_| Error::Timeout("secure connection"))?
         .map_err(|e| Error::Tls(e.to_string()))?;
     let peer_id = tls::peer_id(tls_stream.get_ref().1.peer_certificates()).ok_or_else(|| Error::Tls("no peer certificate".into()))?;
-    if let Some(exp) = &req.expected_id {
+    if let Some(exp) = expected_id {
         if !eq_hex(exp, &peer_id) {
-            return Err(Error::WrongPeer { expected: exp.clone(), got: peer_id });
+            return Err(Error::WrongPeer { expected: exp.to_string(), got: peer_id });
         }
     }
     let (mut rd, mut wr) = tokio::io::split(tls_stream);
@@ -141,7 +145,7 @@ async fn run(
             dev: local.dev.as_str().into(),
             commit: Some(sha256_hex(&nonce_a_bytes)),
             nonce: None,
-            token: req.qr_token.clone(),
+            token: qr_token.map(|t| t.to_string()),
         },
     )
     .await?;
@@ -155,8 +159,21 @@ async fn run(
         id: peer_id.clone(),
         name: peer_name.chars().filter(|c| !c.is_control()).take(64).collect(),
         dev: DevType::parse(&peer_dev),
-        addr: req.addr.ip().to_string(),
+        addr: addr.ip().to_string(),
     };
+    Ok((rd, wr, peer, sas))
+}
+
+async fn run(
+    identity: &Identity,
+    local: &LocalInfo,
+    req: &SendRequest,
+    tx: Option<&EventTx>,
+    control: &Control,
+    meter: &mut Meter,
+    peer_out: &mut Option<PeerInfo>,
+) -> Result<Vec<FileResult>> {
+    let (mut rd, mut wr, peer, sas) = connect_and_pair(identity, local, req.addr, req.expected_id.as_deref(), req.qr_token.as_deref(), control).await?;
     *peer_out = Some(peer.clone());
     if let Some(tx) = tx {
         let _ = tx.send(Event::Connected { transfer_id: req.transfer_id.clone(), peer: peer.clone(), sas });
@@ -172,6 +189,7 @@ async fn run(
             text: req.text.clone(),
             sync: req.sync.clone(),
             chat: req.chat,
+            mirror: None,
         },
     )
     .await?;
@@ -205,7 +223,7 @@ async fn run(
                         break;
                     }
                 }
-                Ok(Frame::Data(_)) => {
+                Ok(Frame::Data(_) | Frame::Media(_)) => {
                     let _ = peer_tx.send(Err(Error::Protocol("unexpected data".into())));
                     break;
                 }

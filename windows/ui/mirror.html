@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Phone screen · Nearbox</title>
+  <link rel="stylesheet" href="mirror.css" />
+</head>
+<body>
+  <canvas id="screen" width="16" height="16"></canvas>
+  <div class="bar" id="bar">
+    <div class="who"><span class="dot" id="dot"></span><span id="name">Phone</span><span class="stat" id="stat"></span></div>
+    <div class="actions">
+      <button class="ibtn" id="soundBtn" title="Sound on or off" aria-label="Sound"></button>
+      <button class="ibtn" id="fullBtn" title="Full screen (F11)" aria-label="Full screen">
+        <svg viewBox="0 0 24 24"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg>
+      </button>
+      <button class="stop" id="stopBtn">Stop</button>
+    </div>
+  </div>
+  <div class="center" id="center">
+    <div class="spinner" id="spinner"></div>
+    <div class="msg" id="msg">Waiting for the phone's screen…</div>
+    <div class="sub" id="sub"></div>
+    <button class="pill hidden" id="centerBtn"></button>
+  </div>
+  <button class="pill sound-hint hidden" id="soundHint">Click to turn on sound</button>
+  <script src="mirror.js"></script>
+</body>
+</html>

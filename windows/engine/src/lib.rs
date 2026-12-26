@@ -11,6 +11,7 @@ pub mod frame;
 pub mod identity;
 pub mod items;
 pub mod messages;
+pub mod mirror;
 pub mod paths;
 pub mod progress;
 pub mod receiver;
@@ -113,6 +114,8 @@ pub struct IncomingOffer {
     pub sync: Option<String>,
     /// A chat message (the text is the message).
     pub chat: bool,
+    /// Screen mirroring: the other device wants to show its screen here.
+    pub mirror: Option<messages::MirrorOffer>,
     pub responder: oneshot::Sender<Decision>,
 }
 
@@ -192,6 +195,10 @@ pub enum Event {
     Started { transfer_id: String, peer: PeerInfo, direction: Direction, bytes_total: u64, files_total: usize },
     Progress(Progress),
     Finished(TransferReport),
+    /// Receiver side: a mirrored screen is streaming; the viewer reads it from `url`.
+    MirrorStarted { transfer_id: String, peer: PeerInfo, info: messages::MirrorOffer, url: String },
+    /// Receiver side: the mirrored screen stopped.
+    MirrorEnded { transfer_id: String, peer: PeerInfo, reason: String, elapsed_ms: u64 },
 }
 
 pub type EventTx = tokio::sync::mpsc::UnboundedSender<Event>;

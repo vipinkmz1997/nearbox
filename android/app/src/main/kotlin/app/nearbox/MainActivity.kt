@@ -27,6 +27,30 @@ class MainActivity : ComponentActivity() {
 
     private val askNotifications = registerForActivityResult(ActivityResultContracts.RequestPermission()) {}
 
+    /** PC picked for screen mirroring, while Android asks for permission. */
+    private var mirrorTarget: Device? = null
+    private val askSound = registerForActivityResult(ActivityResultContracts.RequestPermission()) { askScreen() }
+    private val askCapture = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { r ->
+        val d = mirrorTarget ?: return@registerForActivityResult
+        mirrorTarget = null
+        val data = r.data
+        if (r.resultCode == RESULT_OK && data != null) MirrorService.start(this, d, r.resultCode, data)
+    }
+
+    /** Shows this phone's screen on [d]: Android asks once for the sound, and each time for the screen. */
+    fun startMirror(d: Device) {
+        if (engine.mirror.value != null) { engine.messages.tryEmit("Your screen is already showing on ${engine.mirror.value?.pcName}."); return }
+        mirrorTarget = d
+        // Android shows this at most twice; after that the screen is shared without sound.
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) askSound.launch(Manifest.permission.RECORD_AUDIO)
+        else askScreen()
+    }
+
+    private fun askScreen() {
+        val mpm = getSystemService(android.media.projection.MediaProjectionManager::class.java)
+        runCatching { askCapture.launch(mpm.createScreenCaptureIntent()) }.onFailure { mirrorTarget = null; engine.messages.tryEmit("This phone can't share its screen.") }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)

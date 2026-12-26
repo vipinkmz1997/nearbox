@@ -30,6 +30,8 @@ pub trait Ui: Send + Sync + 'static {
     }
     /// A chat message arrived (flash the taskbar button if the window isn't in front).
     fn notify_chat(&self, _from: &str, _text: &str) {}
+    /// A phone started mirroring its screen: open a viewer window that reads `url`.
+    fn open_mirror(&self, _id: &str, _name: &str, _url: &str, _w: u32, _h: u32) {}
 }
 
 /// Longest text kept in the history list.
@@ -201,6 +203,8 @@ pub struct OfferView {
     pub sync: Option<String>,
     /// A chat message from a device that hasn't been allowed to message yet.
     pub chat: bool,
+    /// The device wants to show its screen on this PC.
+    pub mirror: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -277,6 +281,8 @@ struct Inner {
     chats: HashMap<String, Conversation>,
     /// Chat sends: transfer id -> (device id, message id).
     chat_sends: HashMap<String, (String, String)>,
+    /// Phones mirroring their screen here, by transfer id.
+    mirrors: HashMap<String, Value>,
 }
 
 pub struct App {
@@ -388,6 +394,7 @@ impl App {
                 recv_kind: HashMap::new(),
                 chats,
                 chat_sends: HashMap::new(),
+                mirrors: HashMap::new(),
             }),
             data_dir: opts.data_dir,
             ui,
@@ -481,6 +488,7 @@ impl App {
             "transfers": inner.transfers.values().collect::<Vec<_>>(),
             "history": inner.history,
             "chats": self.chat_list(&inner),
+            "mirrors": inner.mirrors.values().collect::<Vec<_>>(),
             "room": self.room.lock().unwrap().as_ref().map(|r| json!({ "name": r.name, "files": r.files, "bytes": r.bytes })),
             "share": inner.share.iter().map(|p| p.to_string_lossy().into_owned()).collect::<Vec<_>>(),
             "sync": inner.settings.sync.as_ref().map(|c| json!({
@@ -712,6 +720,11 @@ impl App {
             let _ = tx.send(if accept { Decision::Accept } else { Decision::Decline });
         }
         self.push("offer");
+    }
+
+    /// Stop a phone's screen showing here.
+    pub fn mirror_stop(&self, transfer_id: &str) -> bool {
+        self.controls.cancel(transfer_id, false)
     }
 
     pub fn cancel(self: &Arc<Self>, transfer_id: &str, pause: bool) -> bool {
@@ -1518,7 +1531,7 @@ async fn pump(app: Arc<App>, mut rx: mpsc::UnboundedReceiver<Event>) {
             Event::Offer(o) => {
                 let (mode, trusted, auto, resume) = {
                     let mut inner = app.inner.lock().unwrap();
-                    let kind = if o.chat { "chat" } else if o.sync.is_some() { "sync" } else if o.text.is_some() && o.files.is_empty() { "text" } else { "files" };
+                    let kind = if o.mirror.is_some() { "mirror" } else if o.chat { "chat" } else if o.sync.is_some() { "sync" } else if o.text.is_some() && o.files.is_empty() { "text" } else { "files" };
                     inner.recv_kind.insert(o.transfer_id.clone(), kind.into());
                     let t = inner.settings.trusted.iter().find(|t| t.id == o.peer.id);
                     (
@@ -1532,6 +1545,11 @@ async fn pump(app: Arc<App>, mut rx: mpsc::UnboundedReceiver<Event>) {
                 };
                 if mode == ReceiveMode::Off || (mode == ReceiveMode::Trusted && !trusted) {
                     let _ = o.responder.send(Decision::Decline);
+                    continue;
+                }
+                if o.mirror.is_some() && trusted {
+                    // A remembered phone showing its screen: the phone's user just chose this PC.
+                    let _ = o.responder.send(Decision::Accept);
                     continue;
                 }
                 if resume || auto {
@@ -1560,6 +1578,7 @@ async fn pump(app: Arc<App>, mut rx: mpsc::UnboundedReceiver<Event>) {
                     text_len: o.text.as_ref().map(|t| t.chars().count()).unwrap_or(0),
                     sync: o.sync.clone(),
                     chat: o.chat,
+                    mirror: o.mirror.is_some(),
                 };
                 app.inner.lock().unwrap().offers.insert(o.transfer_id.clone(), (view, o.responder));
                 app.ui.attention();
@@ -1646,6 +1665,24 @@ async fn pump(app: Arc<App>, mut rx: mpsc::UnboundedReceiver<Event>) {
                 }
             }
             Event::Finished(rep) => app.finish(rep),
+            Event::MirrorStarted { transfer_id, peer, info, url } => {
+                let v = json!({
+                    "id": transfer_id, "peer_id": peer.id, "peer_name": peer.name, "w": info.w, "h": info.h,
+                    "audio": info.audio, "url": url, "started_ms": now_ms(),
+                });
+                {
+                    let mut inner = app.inner.lock().unwrap();
+                    inner.recv_kind.remove(&transfer_id);
+                    inner.mirrors.insert(transfer_id.clone(), v);
+                }
+                app.ui.open_mirror(&transfer_id, &peer.name, &url, info.w, info.h);
+                app.push("mirror");
+            }
+            Event::MirrorEnded { transfer_id, peer, reason, elapsed_ms } => {
+                log::info!("mirroring from {} ended after {} s: {reason}", peer.name, elapsed_ms / 1000);
+                app.inner.lock().unwrap().mirrors.remove(&transfer_id);
+                app.push("mirror");
+            }
         }
     }
 }

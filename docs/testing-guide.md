@@ -73,7 +73,18 @@ About 15 minutes. You need: a Windows 10 (21H2+) or 11 PC, an Android 10+ phone,
 | 29 | Phone: **Chat**, pick the PC, send "hi". | The PC asks once (with a code), then shows the conversation. Reply from the PC: it appears on the phone with no question. Later messages need no Accept either way. |
 | 30 | Turn the other device's Wi-Fi off and send a message. | It shows **Not delivered · tap to try again**. Turn Wi-Fi on and tap it: it arrives. |
 
-## 6. Connect directly (no shared Wi-Fi)
+## 6. New in 0.5 (phone screen on the PC)
+
+| # | Do this | Expect |
+|---|---|---|
+| 31 | Phone: tap **Screen**, pick the PC. Allow sound recording (first time only) and screen sharing. | The PC asks whether to show the phone's screen, with a code. Accept: a window opens with the phone's screen, moving live. |
+| 32 | Play a video or a game on the phone. Click the window once if it shows **Click to turn on sound**. | The picture is smooth and the sound plays on the PC. The top bar shows about 60 fps. Note how far the PC lags behind the phone (tap something and watch). |
+| 33 | Turn the phone sideways while mirroring. | The window's picture turns too (it may black out for a moment). |
+| 34 | Press **Stop** on the PC window, then start again and stop from the phone's notification instead. Then start once more and close the PC window. | Each time both sides stop. Started again, a remembered phone opens straight away without asking. |
+| 35 | Double-click the picture (or press F11). | Full screen. Esc goes back. |
+| 36 | Mirror over **Connect directly** (PC network or phone hotspot). | Same as 31 and 32. |
+
+## 7. Connect directly (no shared Wi-Fi)
 
 These depend on your hardware, so they are the least tested parts.
 
@@ -90,7 +101,7 @@ These depend on your hardware, so they are the least tested parts.
   seeing each other), type the address from the other device's settings into
   **Add by address** (PC) or **Connect directly → Or type the other device's address** (phone).
 
-## 7. Things that are expected
+## 8. Things that are expected
 
 - The phone receives only while Nearbox is open, or for 10 minutes after you switch on
   **Keep receiving in the background** (Android doesn't allow apps to listen all day).
@@ -105,11 +116,15 @@ These depend on your hardware, so they are the least tested parts.
 - Folder sync copies new and changed files only; deleting a photo on the phone doesn't delete
   the copy on the PC. It runs while Nearbox is open (or receiving in the background) on both.
 - Nearbox never starts a hotspot by itself. Starting one is a tap under **Connect directly**.
+- Some apps (banking, some video apps) block screen capture or their sound; they show black or
+  silent on the PC. The phone also keeps playing its own sound while it's mirrored.
+- Android asks to allow screen sharing every time mirroring starts. That's Android's rule.
+- A busy 2.4 GHz Wi-Fi can make mirroring stutter; 5 GHz works best.
 - A room is for people on the same network. If a phone's browser can't open the room page, turning
   off that phone's mobile data for a moment usually helps (some phones send pages over mobile data
   when the Wi-Fi has no internet).
 
-## 8. What to send me
+## 9. What to send me
 
 For each test: worked / didn't work, and what you saw. For speed: file size, time, the
 speed shown, whether the PC was on Wi-Fi or Ethernet, and your phone model. If something

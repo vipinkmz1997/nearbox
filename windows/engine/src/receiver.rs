@@ -170,11 +170,26 @@ async fn pair(ctx: &Ctx, rd: &mut Rd, wr: &mut Wr, peer_id: &str, addr: SocketAd
 
 async fn session(ctx: &Ctx, rd: &mut Rd, wr: &mut Wr, peer_id: &str, addr: SocketAddr, pending_key: &mut Option<String>) -> Result<()> {
     let pairing = pair(ctx, rd, wr, peer_id, addr).await?;
-    let (transfer_id, wire_files, wire_dirs, text, sync, chat) = match read_msg(rd, MSG_SECS, "offer").await? {
-        Msg::Offer { id, files, dirs, text, sync, chat } => (id, files, dirs, text, sync, chat),
+    let (transfer_id, wire_files, wire_dirs, text, sync, chat, mirror) = match read_msg(rd, MSG_SECS, "offer").await? {
+        Msg::Offer { id, files, dirs, text, sync, chat, mirror } => (id, files, dirs, text, sync, chat, mirror),
         m => return proto(format!("expected offer, got {}", m.name())),
     };
     let decline = |reason: &str| Msg::Decline { reason: reason.to_string() };
+    if let Some(m) = mirror {
+        let valid = wire_files.is_empty()
+            && wire_dirs.is_empty()
+            && text.is_none()
+            && sync.is_none()
+            && !chat
+            && m.is_valid()
+            && transfer_id.len() == 32
+            && transfer_id.chars().all(|c| c.is_ascii_hexdigit());
+        if !valid {
+            write_msg(wr, &decline("invalid")).await?;
+            return Ok(());
+        }
+        return mirror_session(ctx, rd, wr, peer_id, pairing, transfer_id, m, pending_key).await;
+    }
 
     // Validate.
     let mut files = Vec::with_capacity(wire_files.len());
@@ -304,6 +319,7 @@ async fn session(ctx: &Ctx, rd: &mut Rd, wr: &mut Wr, peer_id: &str, addr: Socke
         text: text.clone(),
         sync: sync.clone(),
         chat,
+        mirror: None,
         responder: resp_tx,
     }));
     let decision = tokio::select! {
@@ -394,6 +410,78 @@ async fn session(ctx: &Ctx, rd: &mut Rd, wr: &mut Wr, peer_id: &str, addr: Socke
     // Removed only after the report is queued, so a reconnecting sender that waits for this
     // session to end sees its events in order.
     ctx.controls.remove_same(&transfer_id, &control);
+    Ok(())
+}
+
+/// A phone offered its screen: ask, then pass the stream to the viewer until it ends.
+#[allow(clippy::too_many_arguments)]
+async fn mirror_session(
+    ctx: &Ctx,
+    rd: &mut Rd,
+    wr: &mut Wr,
+    peer_id: &str,
+    pairing: Pairing,
+    transfer_id: String,
+    offer: crate::messages::MirrorOffer,
+    pending_key: &mut Option<String>,
+) -> Result<()> {
+    let decline = |reason: &str| Msg::Decline { reason: reason.to_string() };
+    if !ctx.pending.lock().unwrap().insert(peer_id.to_string()) {
+        write_msg(wr, &decline("busy")).await?;
+        return Ok(());
+    }
+    *pending_key = Some(peer_id.to_string());
+    let (resp_tx, resp_rx) = oneshot::channel();
+    let _ = ctx.tx.send(Event::Offer(IncomingOffer {
+        transfer_id: transfer_id.clone(),
+        peer: pairing.peer.clone(),
+        sas: pairing.sas.clone(),
+        qr_verified: pairing.qr_verified,
+        files: vec![],
+        empty_dirs: 0,
+        total_bytes: 0,
+        already_have_bytes: 0,
+        text: None,
+        sync: None,
+        chat: false,
+        mirror: Some(offer.clone()),
+        responder: resp_tx,
+    }));
+    let decision = tokio::select! {
+        d = resp_rx => d.unwrap_or(Decision::Decline),
+        r = read_msg(rd, APPROVAL_SECS + 10, "approval") => {
+            let _ = ctx.tx.send(Event::OfferWithdrawn { transfer_id: transfer_id.clone() });
+            return match r { Ok(_) => Ok(()), Err(e) => Err(e) };
+        }
+        _ = tokio::time::sleep(Duration::from_secs(APPROVAL_SECS)) => {
+            let _ = ctx.tx.send(Event::OfferWithdrawn { transfer_id: transfer_id.clone() });
+            write_msg(wr, &decline("timeout")).await?;
+            return Ok(());
+        }
+    };
+    if let Decision::Decline = decision {
+        write_msg(wr, &decline("declined")).await?;
+        return Ok(());
+    }
+    if let Some(k) = pending_key.take() {
+        ctx.pending.lock().unwrap().remove(&k);
+    }
+    write_msg(wr, &Msg::Accept { files: vec![] }).await?;
+    let control = ctx.controls.register_for(&transfer_id, peer_id);
+    let hub = crate::mirror::hub();
+    let info = serde_json::json!({ "w": offer.w, "h": offer.h, "audio": offer.audio, "rate": offer.rate, "ch": offer.ch, "name": pairing.peer.name });
+    let publisher = hub.open(&transfer_id, &info);
+    let _ = ctx.tx.send(Event::MirrorStarted { transfer_id: transfer_id.clone(), peer: pairing.peer.clone(), info: offer, url: hub.url(&transfer_id) });
+    let t0 = std::time::Instant::now();
+    let reason = match crate::mirror::receive(rd, wr, &control, &publisher).await {
+        Ok(r) => r,
+        Err(Error::Timeout(_)) | Err(Error::Io(_)) => "connection lost".into(),
+        Err(e) => e.to_string(),
+    };
+    publisher.set_end(&reason);
+    drop(publisher);
+    ctx.controls.remove_same(&transfer_id, &control);
+    let _ = ctx.tx.send(Event::MirrorEnded { transfer_id, peer: pairing.peer, reason, elapsed_ms: t0.elapsed().as_millis() as u64 });
     Ok(())
 }
 
@@ -556,6 +644,7 @@ async fn receive_data(
                 return Err(Error::PeerCancelled(reason));
             }
             Frame::Msg(m) => return proto(format!("unexpected {}", m.name())),
+            Frame::Media(_) => return proto("unexpected media frame"),
         }
     }
 }
