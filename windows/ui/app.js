@@ -99,8 +99,8 @@ function renderDevices() {
         ${d.room ? `<div class="room-line" title="${esc(d.room.name)}">Room: ${esc(d.room.name)}</div>` : ""}
         ${d.unread ? `<span class="unread">${d.unread}</span>` : ""}
         <div class="dev-actions">
-          ${d.receiving ? `<button data-chat="${esc(d.id)}" title="Send a message">Message</button>` : ""}
-          ${d.room ? `<button data-link="${esc(d.room.url)}" title="Open ${esc(d.name)}'s room in your browser">Open room</button>` : ""}
+          ${d.receiving ? `<button data-chat="${esc(d.id)}" title="Send a message">${d.room ? "Chat" : "Message"}</button>` : ""}
+          ${d.room ? `<button data-link="${esc(d.room.url)}" title="Open ${esc(d.name)}'s room in your browser">Room</button>` : ""}
         </div>
       </div>`).join(""));
     if (changed) el.querySelectorAll(".device").forEach((c) => c.addEventListener("click", (e) => {
@@ -665,7 +665,7 @@ function renderChat() {
   const drawer = $("chatDrawer");
   const draft = $("chatInput")?.value || "";
   drawer.innerHTML = `<div class="chat-head"><button class="icon-btn" id="chatBack" aria-label="All messages">‹</button>
-      <h3>${esc(c.name || dev?.name || "Device")}</h3><span class="small muted">${online ? '<span class="dot"></span> Nearby' : "Not nearby"}</span></div>
+      <h3>${esc(c.name || dev?.name || "Device")}</h3><span class="small muted">${online ? "Nearby" : "Not nearby"}</span></div>
     <div class="msgs" id="msgs">${parts || `<div class="muted small" style="margin:auto;text-align:center">No messages yet. Messages go straight to ${esc(c.name || "the device")} over your local network.</div>`}</div>
     <div class="composer"><textarea id="chatInput" placeholder="${online ? "Message" : "This device isn't nearby right now"}" ${online ? "" : "disabled"} maxlength="4000"></textarea>
       <button class="btn primary" id="chatSend" ${online ? "" : "disabled"}>Send</button></div>`;
