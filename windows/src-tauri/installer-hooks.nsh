@@ -14,6 +14,12 @@
   WriteRegStr HKLM "Software\Classes\Directory\shell\Nearbox" "Icon" "$INSTDIR\nearbox.exe"
   WriteRegStr HKLM "Software\Classes\Directory\shell\Nearbox" "MultiSelectModel" "Player"
   WriteRegStr HKLM "Software\Classes\Directory\shell\Nearbox\command" "" '"$INSTDIR\nearbox.exe" --send "%1"'
+  ; An update replaces nearbox.exe in place, and Windows can keep showing a blank icon for it
+  ; (taskbar, Start menu) from its icon cache. Tell Explorer the app and its icons changed.
+  System::Call 'shell32::SHChangeNotify(i 0x2000, i 0x5, w "$INSTDIR\nearbox.exe", i 0)'
+  System::Call 'shell32::SHChangeNotify(i 0x2000, i 0x5, w "$SMPROGRAMS\Nearbox.lnk", i 0)'
+  System::Call 'shell32::SHChangeNotify(i 0x2000, i 0x5, w "$DESKTOP\Nearbox.lnk", i 0)'
+  System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, i 0, i 0)'
 !macroend
 
 !macro NSIS_HOOK_POSTUNINSTALL

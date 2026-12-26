@@ -1,6 +1,8 @@
-Nearbox 0.5.0
+Nearbox 0.5.1
 
-New in this build:
+Fixed in 0.5.1: the Nearbox logo could show as a blank icon on the Windows taskbar after updating.
+
+New in 0.5.0:
 
 - **Phone screen on the PC**: tap **Screen** on the phone and pick the PC. The phone's screen and
   sound play in a window on the PC with very little delay, over your own Wi-Fi or direct link.
