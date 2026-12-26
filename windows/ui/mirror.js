@@ -16,7 +16,7 @@ const SOUND_OFF = '<svg viewBox="0 0 24 24"><path d="M11 5 6 9H3v6h3l5 4V5Z"/><p
 const canvas = $("screen");
 const g = canvas.getContext("2d", { alpha: false, desynchronized: true });
 // Test hooks read these (tools/ui-preview/mirror-test.mjs).
-const stats = (window.__nbStats = { packets: 0, decoded: 0, skipped: 0, audio: 0, errors: 0, codec: "", ended: "" });
+const stats = (window.__nbStats = { packets: 0, config: 0, decoded: 0, skipped: 0, audio: 0, errors: 0, codec: "", stage: "", ended: "" });
 
 let decoder = null;
 let codec = "";
@@ -56,31 +56,54 @@ function codecFrom(d) {
   return "avc1." + hex2(d[o + 1]) + hex2(d[o + 2]) + hex2(d[o + 3]);
 }
 
+let softwareOnly = false; // hardware decoding failed once on this PC
+let failures = 0; // decoder errors since the last picture
+
+/** isConfigSupported, but never waiting long (some systems take ages to answer for hardware). */
+async function supported(conf) {
+  try {
+    const r = await Promise.race([VideoDecoder.isConfigSupported(conf), new Promise((res) => setTimeout(() => res({ supported: false, slow: true }), 700))]);
+    return !!r.supported;
+  } catch (_) {
+    return false;
+  }
+}
+
 async function makeDecoder(c) {
   if (decoder && decoder.state !== "closed") { try { decoder.close(); } catch (_) {} }
   decoder = null;
   waitKey = true;
+  stats.stage = "checking " + c;
+  const hw = { codec: c, optimizeForLatency: true, hardwareAcceleration: "prefer-hardware" };
+  const sw = { codec: c, optimizeForLatency: true };
+  const conf = !softwareOnly && (await supported(hw)) ? hw : sw;
+  if (codec !== c) return; // newer parameter sets arrived meanwhile
   const dec = new VideoDecoder({
     output: draw,
     error: (e) => {
       stats.errors++;
-      console.warn("decoder:", e);
+      console.warn("decoder:", e && e.message);
+      if (conf === hw) softwareOnly = true;
+      if (++failures > 4) {
+        decoder = null;
+        center("This PC can't play the phone's screen", "Its video decoder keeps failing (" + c + "). Updating Windows or its graphics driver usually helps.");
+        return;
+      }
       // Start again at the next key frame.
       if (decoder === dec) makeDecoder(codec);
     },
   });
-  let conf = { codec: c, optimizeForLatency: true, hardwareAcceleration: "prefer-hardware" };
   try {
-    if (!(await VideoDecoder.isConfigSupported(conf)).supported) conf = { codec: c, optimizeForLatency: true };
-    if (!(await VideoDecoder.isConfigSupported(conf)).supported) throw new Error("unsupported " + c);
     dec.configure(conf);
   } catch (e) {
     stats.errors++;
+    if (conf === hw) { softwareOnly = true; return makeDecoder(c); }
     center("This PC can't play the phone's screen", "Its video decoder doesn't support this picture format (" + c + "). Updating Windows usually helps.");
     return;
   }
   decoder = dec;
   stats.codec = c;
+  stats.stage = conf === hw ? "hardware" : "software";
 }
 
 function draw(frame) {
@@ -90,6 +113,7 @@ function draw(frame) {
   }
   g.drawImage(frame, 0, 0, canvas.width, canvas.height);
   frame.close();
+  failures = 0;
   stats.decoded++;
   frames++;
   if (stats.decoded === 1) { center(null); $("dot").classList.add("live"); }
@@ -188,6 +212,7 @@ function handle(kind, flags, pts, data) {
     if (info.name) { $("name").textContent = info.name; document.title = info.name + " · Nearbox"; }
     setupSound();
   } else if (kind === 1) {
+    stats.config++;
     // New parameter sets (the phone turned, or its encoder restarted): start a fresh decoder.
     const changed = !params || params.length !== data.length || params.some((b, i) => b !== data[i]);
     params = data;

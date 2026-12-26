@@ -32,6 +32,7 @@ if (!ev) fail("the PC never started showing the stream");
 const browser = await chromium.launch({ args: ["--autoplay-policy=no-user-gesture-required"] });
 const page = await browser.newPage({ viewport: { width: 420, height: 760 } });
 page.on("console", (m) => console.log("page:", m.text()));
+page.on("pageerror", (e) => console.log("page error:", e.message));
 const q = new URLSearchParams({ u: ev.url, id: ev.id, n: "Test phone" });
 await page.goto(`http://127.0.0.1:8731/windows/ui/mirror.html?${q}`);
 let st = null;
