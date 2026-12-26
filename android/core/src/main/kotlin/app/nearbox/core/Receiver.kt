@@ -62,7 +62,7 @@ class Receiver(
         }
     }
 
-    private class Pairing(val peer: PeerInfo, val sas: String, val qrVerified: Boolean, val point: Boolean)
+    private class Pairing(val peer: PeerInfo, val sas: String, val qrVerified: Boolean)
 
     private fun pair(sock: SSLSocket, r: FrameReader, w: FrameWriter, peerId: String): Pairing {
         val hello = r.nextMsg(60_000, "hello").m
@@ -76,11 +76,10 @@ class Receiver(
         if (na == null || na.size != 32 || !Crypto.eqHex(Crypto.sha256Hex(na), commit)) throw NearboxException("pairing commitment mismatch")
         val sas = Crypto.sas(peerId, identity.deviceId, nonceA, nonceB) ?: throw NearboxException("bad ids")
         val token = hello.str("token")
-        val point = token != null && local.pointTokens.any { it.isNotEmpty() && Crypto.eqHex(token, it) }
-        val qr = point || (token != null && local.qrToken.isNotEmpty() && Crypto.eqHex(token, local.qrToken))
+        val qr = token != null && local.qrToken.isNotEmpty() && Crypto.eqHex(token, local.qrToken)
         val name = (hello.str("name") ?: "").filter { !it.isISOControl() }.take(64)
         val addr = sock.inetAddress?.hostAddress ?: ""
-        return Pairing(PeerInfo(peerId, name, DevType.parse(hello.str("dev")), addr), sas, qr, point)
+        return Pairing(PeerInfo(peerId, name, DevType.parse(hello.str("dev")), addr), sas, qr)
     }
 
     private fun handle(sock: SSLSocket) {
@@ -169,7 +168,7 @@ class Receiver(
 
         // Ask the user, while watching for the sender giving up.
         val answer = CompletableFuture<Boolean>()
-        listener.onOffer(IncomingOffer(transferId, p.peer, p.sas, p.qrVerified, files, dirs.size, total, haveTotal, text, sync, chat, p.point) { answer.complete(it) })
+        listener.onOffer(IncomingOffer(transferId, p.peer, p.sas, p.qrVerified, files, dirs.size, total, haveTotal, text, sync, chat) { answer.complete(it) })
         val deadline = System.currentTimeMillis() + 120_000
         var accepted: Boolean? = null
         while (accepted == null) {

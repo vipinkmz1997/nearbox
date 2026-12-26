@@ -691,7 +691,6 @@ listen("nb-chat", (e) => {
   if (open && chatPeer === p.peer_id) loadChat();
   else if (p.incoming) toast(`${p.name}: ${p.text}`, 6000);
 });
-listen("nb-point", (e) => { if (S) { S.pair = e.payload; setHtml($("qr"), S.pair.svg || ""); } });
 
 // ---------- drag and drop (Tauri gives real file paths) ----------
 

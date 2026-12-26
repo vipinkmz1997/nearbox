@@ -135,7 +135,6 @@ struct Pairing {
     peer: PeerInfo,
     sas: String,
     qr_verified: bool,
-    point: bool,
 }
 
 async fn pair(ctx: &Ctx, rd: &mut Rd, wr: &mut Wr, peer_id: &str, addr: SocketAddr) -> Result<Pairing> {
@@ -144,9 +143,9 @@ async fn pair(ctx: &Ctx, rd: &mut Rd, wr: &mut Wr, peer_id: &str, addr: SocketAd
         Msg::Hello { .. } => return proto("unsupported hello"),
         m => return proto(format!("expected hello, got {}", m.name())),
     };
-    let (my_name, my_dev, qr_token, point_tokens) = {
+    let (my_name, my_dev, qr_token) = {
         let l = ctx.local.read().unwrap();
-        (l.name.clone(), l.dev, l.qr_token.clone(), l.point_tokens.clone())
+        (l.name.clone(), l.dev, l.qr_token.clone())
     };
     let nonce_b = random_hex(32);
     write_msg(wr, &Msg::Hello { v: PROTOCOL_VERSION, name: my_name, dev: my_dev.as_str().into(), commit: None, nonce: Some(nonce_b.clone()), token: None })
@@ -160,14 +159,12 @@ async fn pair(ctx: &Ctx, rd: &mut Rd, wr: &mut Wr, peer_id: &str, addr: SocketAd
         return proto("pairing commitment mismatch");
     }
     let sas = sas_code(peer_id, &ctx.identity.device_id, &nonce_a, &nonce_b).ok_or_else(|| Error::Protocol("bad ids".into()))?;
-    let point = token.as_deref().is_some_and(|t| point_tokens.iter().any(|p| !p.is_empty() && eq_hex(t, p)));
-    let qr_verified = point || token.map(|t| !qr_token.is_empty() && eq_hex(&t, &qr_token)).unwrap_or(false);
+    let qr_verified = token.map(|t| !qr_token.is_empty() && eq_hex(&t, &qr_token)).unwrap_or(false);
     let name: String = name.chars().filter(|c| !c.is_control()).take(64).collect();
     Ok(Pairing {
         peer: PeerInfo { id: peer_id.to_string(), name, dev: DevType::parse(&dev), addr: addr.ip().to_string() },
         sas,
         qr_verified,
-        point,
     })
 }
 
@@ -307,7 +304,6 @@ async fn session(ctx: &Ctx, rd: &mut Rd, wr: &mut Wr, peer_id: &str, addr: Socke
         text: text.clone(),
         sync: sync.clone(),
         chat,
-        point: pairing.point,
         responder: resp_tx,
     }));
     let decision = tokio::select! {

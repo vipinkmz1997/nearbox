@@ -305,11 +305,11 @@ async fn stopping_a_reconnect_keeps_it_resumable() {
     assert!(a.snapshot()["transfers"].as_array().unwrap().is_empty());
 }
 
-/// 0.4.0: chat goes to a conversation (first message asks, then replies flow), a phone that
-/// scanned this screen's code is let in without asking, and a room shows up in the device list.
+/// 0.4.0: chat goes to a conversation (first message asks, then replies flow), and a room shows
+/// up in the device list.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn chat_point_and_room() {
-    let (a, ui_a, ta) = app("Alpha PC", 0, 54230).await;
+async fn chat_and_room() {
+    let (a, ui_a, _ta) = app("Alpha PC", 0, 54230).await;
     let (b, _ui_b, _tb) = app("Beta PC", 0, 54230).await;
     let a_id = a.identity.device_id.clone();
     let b_id = b.identity.device_id.clone();
@@ -339,33 +339,9 @@ async fn chat_point_and_room() {
     assert!(ui_a.0.lock().unwrap().iter().any(|(e, v)| e == "nb-chat" && v["text"] == "Hello back"));
     assert_eq!(a.snapshot()["chats"][0]["peer_id"], b_id.as_str());
 
-    // Point to send: the token from Alpha's QR code lets files in without a prompt.
-    let link = a.pair_link(Some("127.0.0.1"));
-    let pt = link.split("&pt=").nth(1).unwrap().split('&').next().unwrap().to_string();
-    assert_eq!(pt.len(), 32);
+    // Room: Beta sees Alpha's room and its page lists the file.
     let src = tempfile::tempdir().unwrap();
     std::fs::write(src.path().join("photo.jpg"), vec![3u8; 50_000]).unwrap();
-    let phone = nearbox_engine::identity::Identity::generate().unwrap();
-    let local = nearbox_engine::LocalInfo { name: "Phone".into(), dev: nearbox_engine::DevType::Android, ..Default::default() };
-    let sel = nearbox_engine::items::collect(&[src.path().join("photo.jpg")]).unwrap();
-    let req = nearbox_engine::sender::SendRequest {
-        addr: format!("127.0.0.1:{}", a.receive_port()).parse().unwrap(),
-        expected_id: Some(a_id.clone()),
-        qr_token: Some(pt),
-        transfer_id: nearbox_engine::sender::new_transfer_id(),
-        files: sel.files,
-        empty_dirs: vec![],
-        text: None,
-        sync: None,
-        chat: false,
-    };
-    let rep = tokio::time::timeout(Duration::from_secs(20), nearbox_engine::sender::send(&phone, &local, req, None, nearbox_engine::Control::new())).await.unwrap();
-    assert!(matches!(rep.outcome, nearbox_engine::Outcome::Completed), "{:?}", rep.outcome);
-    assert_eq!(std::fs::read(ta.path().join("Nearbox/photo.jpg")).unwrap().len(), 50_000);
-    // The code can be replaced at any time (it is every 30 seconds).
-    assert!(a.rotate_point(true) && a.rotate_point(true));
-
-    // Room: Beta sees Alpha's room and its page lists the file.
     a.room_start(vec![src.path().join("photo.jpg")], Some("Class notes".into())).await.unwrap();
     assert!(
         wait_for(|| b.snapshot()["devices"].as_array().unwrap().iter().any(|d| d["id"] == a_id.as_str() && d["room"]["name"] == "Class notes"), 8).await,

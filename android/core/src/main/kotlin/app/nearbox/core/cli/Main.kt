@@ -52,7 +52,7 @@ fun main(args: Array<String>) {
                 override fun onOffer(offer: IncomingOffer) {
                     out(mapOf("event" to "offer", "id" to offer.transferId, "sas" to offer.sas, "files" to offer.files.size.toLong(),
                         "bytes" to offer.totalBytes, "have" to offer.alreadyHaveBytes, "from" to offer.peer.name,
-                        "text" to offer.text, "sync" to offer.sync, "chat" to offer.chat, "point" to offer.point))
+                        "text" to offer.text, "sync" to offer.sync, "chat" to offer.chat))
                     offer.respond(!decline)
                 }
                 override fun onProgress(p: Progress) {

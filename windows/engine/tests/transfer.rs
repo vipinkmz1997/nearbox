@@ -607,18 +607,15 @@ async fn reconnect_takes_over_a_stale_session() {
     assert!(tokio::time::timeout(Duration::from_secs(2), rx.reports.recv()).await.is_err(), "the stale session must not report");
 }
 
-/// 0.4.0: chat messages are text only, and a sender that shows a current "point to send" token
-/// is flagged as such (the app accepts it without asking).
+/// 0.4.0: chat messages are text only and are flagged as chat.
 #[tokio::test]
-async fn chat_and_point_flags() {
+async fn chat_messages_are_text_only() {
     let tmp = tempfile::tempdir().unwrap();
     let id = Arc::new(Identity::generate().unwrap());
-    let point = "aabbccddeeff00112233445566778899".to_string();
     let local = Arc::new(RwLock::new(LocalInfo {
         name: "Test PC".into(),
         receive_dir: tmp.path().to_path_buf(),
         qr_token: "00112233445566778899aabbccddeeff".into(),
-        point_tokens: vec![point.clone()],
         ..Default::default()
     }));
     let (etx, mut ev) = mpsc::unbounded_channel();
@@ -628,7 +625,7 @@ async fn chat_and_point_flags() {
     tokio::spawn(async move {
         while let Some(e) = ev.recv().await {
             if let Event::Offer(o) = e {
-                f2.lock().unwrap().push((o.chat, o.point, o.qr_verified, o.text.clone()));
+                f2.lock().unwrap().push((o.chat, o.text.clone()));
                 let _ = o.responder.send(Decision::Accept);
             }
         }
@@ -654,16 +651,8 @@ async fn chat_and_point_flags() {
     let sel = items::collect(&[p]).unwrap();
     let rep = sender::send(&t.id, &t.local, mk(Some("x"), sel.files.clone(), true, None), None, Control::new()).await;
     assert!(matches!(rep.outcome, Outcome::Declined(ref r) if r == "invalid"), "{:?}", rep.outcome);
-    // Point token: flagged and verified. A wrong token is neither.
-    let rep = sender::send(&t.id, &t.local, mk(None, sel.files.clone(), false, Some(point)), None, Control::new()).await;
-    assert!(matches!(rep.outcome, Outcome::Completed), "{:?}", rep.outcome);
-    let rep = sender::send(&t.id, &t.local, mk(None, sel.files, false, Some("ff".repeat(16))), None, Control::new()).await;
-    assert!(matches!(rep.outcome, Outcome::Completed), "{:?}", rep.outcome);
     let f = flags.lock().unwrap().clone();
-    assert_eq!(f.len(), 3);
-    assert_eq!(f[0], (true, false, false, Some("hi there".into())));
-    assert_eq!((f[1].0, f[1].1, f[1].2), (false, true, true));
-    assert_eq!((f[2].0, f[2].1, f[2].2), (false, false, false));
+    assert_eq!(f, vec![(true, Some("hi there".into()))]);
 }
 
 async fn http_get(port: u16, path: &str, extra: &str) -> (String, Vec<u8>) {

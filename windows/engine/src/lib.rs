@@ -70,9 +70,6 @@ pub struct LocalInfo {
     pub receive_dir: PathBuf,
     /// Token shown in this device's QR code (16 bytes hex).
     pub qr_token: String,
-    /// Short-lived "point to send" tokens shown in the QR code right now (newest first). A sender
-    /// that presents one has just scanned this screen, so its offer may be accepted without asking.
-    pub point_tokens: Vec<String>,
     /// Room this device is broadcasting, announced in discovery.
     pub room: Option<discovery::RoomAd>,
 }
@@ -116,8 +113,6 @@ pub struct IncomingOffer {
     pub sync: Option<String>,
     /// A chat message (the text is the message).
     pub chat: bool,
-    /// The sender presented a current "point to send" token from this screen's QR code.
-    pub point: bool,
     pub responder: oneshot::Sender<Decision>,
 }
 

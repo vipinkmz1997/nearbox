@@ -62,16 +62,8 @@ folder and give the room a name. Everyone nearby scans the code with their phone
 what they want in the browser, with no app or account. Nearbox users also see the room on your
 device card. Press **Stop sharing** when you're done.
 
-**Scan to PC.** On the phone, tap **Scan**, take a photo of a page, check the corners, and keep
-it. Add more pages if you like, then tap **Done** and pick your PC. It arrives as one PDF. You
-can also save it on the phone.
-
 **Offline chat.** Tap **Chat** (phone) or the message button (PC) to send quick messages to
 nearby devices. The first message from a new device asks once; after that, messages just arrive.
-
-**Point to send.** On the phone, tap **Point**, pick photos or files, then aim the camera at the
-code under **Receive** in Nearbox on your PC. They go straight to that PC with no question. You can
-also share from any app to Nearbox and choose **Point at a PC's screen**.
 
 **No shared Wi-Fi?** Use **Connect directly**: the PC can start its own small Wi-Fi network
 and show a QR code for the phone to scan, or the phone can start a hotspot for the PC (or another

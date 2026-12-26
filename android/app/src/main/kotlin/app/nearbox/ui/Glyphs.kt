@@ -39,8 +39,6 @@ object Glyphs {
     val Close = icon("close", "M6 6l12 12", "M18 6L6 18")
     val Check = icon("check", "M5 12l5 5L20 7")
     val Chat = icon("chat", "M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12z")
-    val Scan = icon("scan", "M4 8V5a1 1 0 0 1 1-1h3", "M16 4h3a1 1 0 0 1 1 1v3", "M20 16v3a1 1 0 0 1-1 1h-3", "M8 20H5a1 1 0 0 1-1-1v-3", "M8 9h8", "M8 12h8", "M8 15h5")
-    val Point = icon("point", "M12 3v3", "M12 18v3", "M3 12h3", "M18 12h3", "M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8z", "M12 11.5v1")
     val Room = icon("room", "M12 13a1.5 1.5 0 1 0 0-3 1.5 1.5 0 0 0 0 3z", "M8.5 15.5a5 5 0 0 1 0-7", "M15.5 8.5a5 5 0 0 1 0 7", "M5.6 18.4a9 9 0 0 1 0-12.8", "M18.4 5.6a9 9 0 0 1 0 12.8")
     val Send = icon("send", "M4 12l16-8-6 16-2.5-6.5z", "M11.5 13.5L20 4")
     val Back = icon("back", "M15 5l-7 7 7 7")

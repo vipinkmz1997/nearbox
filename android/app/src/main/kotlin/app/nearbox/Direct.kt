@@ -32,8 +32,6 @@ object Direct {
         val ssid: String?,
         val password: String?,
         val dev: DevType = DevType.PC,
-        /** Short-lived "point to send" token from a PC's code. */
-        val point: String? = null,
     )
 
     /** Parses `nearbox://pair?...` (from a PC's QR code) or a plain address like `192.168.1.23[:port]`. */
@@ -53,7 +51,6 @@ object Direct {
                 ssid = ssid,
                 password = u.getQueryParameter("k"),
                 dev = DevType.parse(u.getQueryParameter("d")),
-                point = u.getQueryParameter("pt")?.takeIf { it.length == 32 },
             )
         }
         val m = Regex("^(\\d{1,3}(?:\\.\\d{1,3}){3})(?::(\\d{1,5}))?$").find(t) ?: return null

@@ -548,10 +548,10 @@ class Engine(private val ctx: Context) : EngineListener {
         val trusted = t != null
         if (s.receiveMode == "off" || (s.receiveMode == "trusted" && !trusted)) { offer.respond(false); return }
         recvKind[offer.transferId] = if (offer.chat) "chat" else if (offer.sync != null) "sync" else if (offer.text != null && offer.files.isEmpty()) "text" else "files"
-        // Resuming a transfer the user already accepted, or a trusted device let in without asking, a device allowed to
-        // message this phone, or a phone that just scanned this phone's code to send (point to send).
+        // Resuming a transfer the user already accepted, a trusted device let in without asking, or a device allowed to
+        // message this phone.
         if (approved.containsKey(approvalKey(offer.peer.id, offer.transferId)) || t?.autoAccept == true ||
-            (offer.chat && chats.allowed(offer.peer.id)) || (offer.point && !offer.chat && offer.sync == null)) { offer.respond(true); return }
+            (offer.chat && chats.allowed(offer.peer.id))) { offer.respond(true); return }
         responders[offer.transferId] = offer.respond
         val ui = OfferUi(offer.transferId, offer.peer, offer.sas, trusted, offer.qrVerified, offer.files.size, offer.totalBytes,
             offer.alreadyHaveBytes, offer.files.take(6).map { it.path }, offer.text?.take(2000), offer.text?.length ?: 0, offer.sync, offer.chat)
@@ -747,23 +747,6 @@ class Engine(private val ctx: Context) : EngineListener {
         val all = myAddresses()
         val hs = if (hotspot.value != null) Direct.hotspotIp(null) else null
         return (listOfNotNull(hs) + all).distinct()
-    }
-
-    // ---------------- point to send, scan to PC ----------------
-
-    /** Sends to the PC whose code the camera just read. Its code's "point" token lets the files in without a question. */
-    fun pointSend(link: Direct.PairLink, items: List<PickedItem>, dirs: List<String> = emptyList()) {
-        val id = link.id ?: run { messages.tryEmit("That code isn't from Nearbox on a PC."); return }
-        val d = _devices.value.firstOrNull { it.id == id && it.receiving }
-        val host = d?.ip ?: link.host
-        val port = d?.port ?: link.port
-        if (host.isEmpty()) { messages.tryEmit("Couldn't find that PC on this network."); return }
-        sendTo(host, port, id, link.point ?: link.token, d?.name ?: link.name ?: "PC", link.dev, items, dirs, Crypto.randomHex(16))
-    }
-
-    /** Sends a scanned PDF (a file in this app's storage) to a device. */
-    fun sendFile(device: Device, f: File) {
-        send(device, listOf(PickedItem(android.net.Uri.fromFile(f).toString(), f.name, f.length(), f.lastModified())))
     }
 
     /** Writing the clipboard is allowed from the background on Android 10+ (reading isn't). */

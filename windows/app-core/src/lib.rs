@@ -42,9 +42,6 @@ pub const SYNC_EVERY_SECS: u64 = 20;
 pub const RECONNECT_WINDOW_MS: u64 = 10 * 60_000;
 /// Give up early if this many reconnects in a row reach the other device but move nothing.
 const RECONNECT_MAX_STUCK: u32 = 4;
-/// A "point to send" token on the QR code is replaced this often; the previous one stays valid
-/// for one more period, so a code is good for 30 to 60 seconds after it appears.
-pub const POINT_ROTATE_MS: u64 = 30_000;
 /// Messages kept per conversation.
 const CHAT_KEEP: usize = 300;
 /// Approvals are remembered this long, so a resumed transfer isn't asked about again
@@ -280,8 +277,6 @@ struct Inner {
     chats: HashMap<String, Conversation>,
     /// Chat sends: transfer id -> (device id, message id).
     chat_sends: HashMap<String, (String, String)>,
-    /// Point to send: current and previous token, and when it last changed.
-    point: (String, String, u64),
 }
 
 pub struct App {
@@ -393,7 +388,6 @@ impl App {
                 recv_kind: HashMap::new(),
                 chats,
                 chat_sends: HashMap::new(),
-                point: (String::new(), String::new(), 0),
             }),
             data_dir: opts.data_dir,
             ui,
@@ -407,7 +401,6 @@ impl App {
         tokio::spawn(pump(app.clone(), rx));
         tokio::spawn(sync_loop(Arc::downgrade(&app)));
         tokio::spawn(reconnect_loop(Arc::downgrade(&app)));
-        app.rotate_point(true);
         app.apply_receive_mode().await;
         match discovery::start(app.identity.device_id.clone(), app.local.clone(), app.port.clone(), app.udp_port, app.tx.clone()) {
             Ok(d) => *app.discovery.lock().unwrap() = Some(d),
@@ -547,7 +540,6 @@ impl App {
 
     /// Link for the QR code shown on this PC (protocol: nearbox://pair).
     pub fn pair_link(&self, host: Option<&str>) -> String {
-        let pt = self.inner.lock().unwrap().point.0.clone();
         let l = self.local.read().unwrap();
         let ip = host.map(|h| h.to_string()).or_else(|| discovery::local_ipv4().first().map(|a| a.0.to_string())).unwrap_or_default();
         let name: String = l
@@ -556,7 +548,7 @@ impl App {
             .map(|b| if b.is_ascii_alphanumeric() { (b as char).to_string() } else { format!("%{b:02X}") })
             .collect();
         format!(
-            "nearbox://pair?v=1&h={ip}&p={}&id={}&n={name}&t={}&d=pc&pt={pt}",
+            "nearbox://pair?v=1&h={ip}&p={}&id={}&n={name}&t={}&d=pc",
             self.receive_port(),
             self.identity.device_id,
             l.qr_token
@@ -1114,29 +1106,6 @@ impl App {
         self.inner.lock().unwrap().settings.clone()
     }
 
-    // ---------------- point to send ----------------
-
-    /// Replaces the "point to send" token when it is old (or now, with `force`). The QR code on
-    /// screen carries the current token; a phone that sends with it has just scanned this screen.
-    pub fn rotate_point(&self, force: bool) -> bool {
-        let now = now_ms();
-        let tokens = {
-            let mut inner = self.inner.lock().unwrap();
-            if !force && now.saturating_sub(inner.point.2) < POINT_ROTATE_MS {
-                return false;
-            }
-            let prev = std::mem::take(&mut inner.point.0);
-            inner.point = (nearbox_engine::crypto::random_hex(16), prev, now);
-            vec![inner.point.0.clone(), inner.point.1.clone()]
-        };
-        self.local.write().unwrap().point_tokens = tokens.into_iter().filter(|t| !t.is_empty()).collect();
-        if !force {
-            let link = self.pair_link(None);
-            self.ui.emit("nb-point", json!({ "link": link, "svg": self.qr_svg(&link) }));
-        }
-        true
-    }
-
     // ---------------- chat ----------------
 
     fn chat_list(&self, inner: &Inner) -> Vec<Value> {
@@ -1558,9 +1527,7 @@ async fn pump(app: Arc<App>, mut rx: mpsc::UnboundedReceiver<Event>) {
                         t.map(|t| t.auto_accept).unwrap_or(false),
                         inner.approved.contains_key(&approval_key(&o.peer.id, &o.transfer_id))
                             // A device that is allowed to message this PC.
-                            || (o.chat && inner.chats.get(&o.peer.id).is_some_and(|c| c.allowed))
-                            // The phone just scanned the code on this screen (point to send).
-                            || (o.point && !o.chat && o.sync.is_none()),
+                            || (o.chat && inner.chats.get(&o.peer.id).is_some_and(|c| c.allowed)),
                     )
                 };
                 if mode == ReceiveMode::Off || (mode == ReceiveMode::Trusted && !trusted) {
@@ -1686,10 +1653,7 @@ async fn reconnect_loop(app: std::sync::Weak<App>) {
     loop {
         tokio::time::sleep(std::time::Duration::from_secs(1)).await;
         match app.upgrade() {
-            Some(a) => {
-                a.reconnect_tick();
-                a.rotate_point(false);
-            }
+            Some(a) => a.reconnect_tick(),
             None => return,
         }
     }

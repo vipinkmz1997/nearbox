@@ -32,8 +32,6 @@ class LocalInfo(
     @Volatile var name: String,
     val dev: DevType,
     @Volatile var qrToken: String = "",
-    /** Short-lived "point to send" tokens shown in this device's QR code right now. */
-    @Volatile var pointTokens: List<String> = emptyList(),
     /** Room this device is broadcasting, announced in discovery. */
     @Volatile var room: RoomAd? = null,
 )
@@ -105,8 +103,6 @@ class IncomingOffer(
     val sync: String? = null,
     /** A chat message (the text is the message). */
     val chat: Boolean = false,
-    /** The sender presented a current "point to send" token from this device's QR code. */
-    val point: Boolean = false,
     val respond: (accept: Boolean) -> Unit,
 )
 
