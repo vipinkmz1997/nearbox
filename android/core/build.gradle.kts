@@ -4,7 +4,7 @@ plugins {
 }
 
 group = "app.nearbox"
-version = "0.3.0"
+version = "0.4.0"
 
 repositories { mavenCentral() }
 
@@ -20,6 +20,15 @@ kotlin {
 dependencies {
     testImplementation(kotlin("test"))
 }
+
+// The room page is shared with the Windows app: protocol/room/index.html.
+val roomPage = tasks.register<Copy>("roomPage") {
+    from(rootDir.resolve("../../protocol/room/index.html"))
+    into(layout.buildDirectory.dir("generated/room/app/nearbox/core"))
+    rename { "room.html" }
+}
+sourceSets.main { resources.srcDir(layout.buildDirectory.dir("generated/room")) }
+tasks.processResources { dependsOn(roomPage) }
 
 application {
     mainClass.set("app.nearbox.core.cli.MainKt")

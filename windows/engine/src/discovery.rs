@@ -24,6 +24,33 @@ pub struct Announce {
     pub port: u16,
     #[serde(default)]
     pub q: bool,
+    /// A room this device is broadcasting (0.4.0): anyone nearby can open it in a browser.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub room: Option<RoomAd>,
+}
+
+/// A broadcast room as announced: name, web port, access token and file count.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct RoomAd {
+    pub n: String,
+    pub p: u16,
+    pub t: String,
+    #[serde(default)]
+    pub c: u64,
+}
+
+impl RoomAd {
+    /// The room's page on a device at `ip`.
+    pub fn url(&self, ip: &str) -> String {
+        format!("http://{ip}:{}/r/{}/", self.p, self.t)
+    }
+    fn clean(mut self) -> Option<RoomAd> {
+        if self.p == 0 || self.t.len() != 32 || !self.t.chars().all(|c| c.is_ascii_hexdigit()) {
+            return None;
+        }
+        self.n = self.n.chars().filter(|c| !c.is_control()).take(60).collect();
+        Some(self)
+    }
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -33,6 +60,7 @@ pub struct Peer {
     pub dev: DevType,
     pub ip: String,
     pub port: u16,
+    pub room: Option<RoomAd>,
 }
 
 pub const PEER_TTL: Duration = Duration::from_secs(7);
@@ -121,6 +149,7 @@ pub fn start(
             dev: l.dev.as_str().into(),
             port: port.load(Ordering::Relaxed),
             q,
+            room: l.room.clone(),
         };
         serde_json::to_vec(&a).unwrap_or_default()
     };
@@ -174,7 +203,7 @@ pub fn start(
                         let _ = sock.send_to(&make(false), SocketAddr::new(from.ip(), udp_port)).await;
                     }
                     let name: String = a.name.chars().filter(|c| !c.is_control()).take(64).collect();
-                    let peer = Peer { id: a.id.clone(), name, dev: DevType::parse(&a.dev), ip: ip.to_string(), port: a.port };
+                    let peer = Peer { id: a.id.clone(), name, dev: DevType::parse(&a.dev), ip: ip.to_string(), port: a.port, room: a.room.and_then(RoomAd::clean) };
                     peers.insert(a.id, (peer, Instant::now()));
                 }
             }

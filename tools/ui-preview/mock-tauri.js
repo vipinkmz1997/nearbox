@@ -10,8 +10,9 @@
     me: { id: "ab".repeat(32), short_id: "abab-abab", name: "Vipin-PC", port: 53870, addresses: ["192.168.1.23"] },
     settings: { name: "Vipin-PC", receive_dir: "C:\\Users\\Vipin\\Downloads\\Nearbox", receive_mode: "everyone", theme: scene.includes("dark") ? "dark" : "light", trusted: [{ id: "cd".repeat(32), name: "Pixel 8", dev: "android", auto_accept: true }] },
     devices: scene === "empty" ? [] : [
-      { id: "cd".repeat(32), name: "Pixel 8", dev: "android", ip: "192.168.1.42", port: 53870, trusted: true, manual: false, receiving: true },
-      { id: "ef".repeat(32), name: "Galaxy Tab S9", dev: "android", ip: "192.168.1.51", port: 53870, trusted: false, manual: false, receiving: true },
+      { id: "cd".repeat(32), name: "Pixel 8", dev: "android", ip: "192.168.1.42", port: 53870, trusted: true, manual: false, receiving: true, unread: scene === "home" ? 2 : 0 },
+      { id: "ef".repeat(32), name: "Galaxy Tab S9", dev: "android", ip: "192.168.1.51", port: 53870, trusted: false, manual: false, receiving: true,
+        room: scene === "home" ? { name: "Physics class notes", url: "http://192.168.1.51:53872/r/" + "a".repeat(32) + "/", files: 12 } : null },
     ],
     offers: scene === "offer-text" ? [{ id: "7".repeat(32), peer_id: "cd".repeat(32), peer_name: "Pixel 8", peer_dev: "android", peer_short_id: "cdcd-cdcd", sas: "000000", trusted: true, qr_verified: false, files: 0, bytes: 0, have_bytes: 0, sample: [], folders: [], text: "https://maps.app.goo.gl/abc123 meet here at 7", text_len: 45, sync: null }]
       : scene.startsWith("offer") ? [{ id: "1".repeat(32), peer_id: "ef".repeat(32), peer_name: "Galaxy Tab S9", peer_dev: "android", peer_short_id: "efef-efef", sas: "482913", trusted: false, qr_verified: false, files: 14, bytes: 1834000000, have_bytes: 0, sample: ["Goa trip/IMG_2041.jpg", "Goa trip/IMG_2042.jpg", "Goa trip/VID_2043.mp4", "Goa trip/IMG_2044.jpg", "Goa trip/IMG_2045.jpg", "Goa trip/IMG_2046.jpg"], folders: ["Goa trip"], text: null, text_len: 0, sync: null }] : [],
@@ -32,11 +33,22 @@
     sync: scene === "empty" ? null : { folder: "C:\\Users\\Vipin\\Pictures\\Camera", name: "Camera", device_id: "cd".repeat(32), device_name: "Pixel 8", paused: scene === "sync-paused", online: true,
       status: { running: null, last_ms: now - 2 * 60000, last_files: 4, synced: 1284, error: null } },
     hotspot: null, hotspot_supported: true,
-    app: { version: "0.3.0", built: Math.floor(now / 1000) - 3600 },
+    chats: scene === "empty" ? [] : [{ peer_id: "cd".repeat(32), name: "Pixel 8", dev: "android", unread: 2, last: "On my way, 5 min", last_out: false, time_ms: now - 60000, online: true }],
+    room: scene === "room" ? { name: "Team offsite photos", files: 248, bytes: 3120000000 } : null,
+    app: { version: "0.4.0", built: Math.floor(now / 1000) - 3600 },
   };
   const handlers = {};
   window.__TAURI__ = {
-    core: { invoke: async (cmd) => (cmd === "get_state" ? JSON.parse(JSON.stringify(state)) : cmd === "pick_files" ? [] : cmd === "read_clipboard" ? "https://example.com/copied-link" : null) },
+    core: { invoke: async (cmd) => (cmd === "get_state" ? JSON.parse(JSON.stringify(state)) : cmd === "pick_files" ? [] : cmd === "read_clipboard" ? "https://example.com/copied-link"
+      : cmd === "room_info" && state.room ? { name: state.room.name, files: 248, bytes: 3120000000, port: 53872, token: "b".repeat(32), url: "http://192.168.1.20:53872/r/" + "b".repeat(32) + "/",
+          urls: ["http://192.168.1.20:53872/r/" + "b".repeat(32) + "/"], visitors: 17, downloads: 63, active: 3, sent: 1840000000, svg: state.pair.svg }
+      : cmd === "chat_get" ? { peer_id: "cd".repeat(32), name: "Pixel 8", dev: "android", online: true, msgs: [
+          { id: "1", out: true, text: "Are you still at the venue?", time_ms: now - 600000, status: "sent" },
+          { id: "2", out: false, text: "Yes, near the stage on the left", time_ms: now - 540000, status: "received" },
+          { id: "3", out: true, text: "Coming over. Sending you the slides too", time_ms: now - 120000, status: "sent" },
+          { id: "4", out: false, text: "On my way, 5 min", time_ms: now - 60000, status: "received" },
+          { id: "5", out: true, text: "Great", time_ms: now - 20000, status: "failed" }] }
+      : null) },
     event: { listen: async (name, fn) => { (handlers[name] ||= []).push(fn); return () => {}; } },
   };
   // Lets tests fire backend events, e.g. __emit("nb-progress", {...}).

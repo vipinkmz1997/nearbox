@@ -108,7 +108,7 @@ import app.nearbox.core.Identity
 import app.nearbox.core.Protocol
 import kotlinx.coroutines.launch
 
-private data class Pending(val items: List<PickedItem>, val dirs: List<String>)
+internal data class Pending(val items: List<PickedItem>, val dirs: List<String>)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -135,6 +135,11 @@ fun NearboxScreen(activity: MainActivity, engine: Engine) {
         var textDraft by remember { mutableStateOf<String?>(null) } // open text sheet with this text
         var incomingText by remember { mutableStateOf<ReceivedText?>(null) }
         var syncTree by remember { mutableStateOf<Pair<Uri, String>?>(null) } // folder picked for sync, waiting for a device
+        var scanOpen by remember { mutableStateOf(false) }
+        var chatWith by remember { mutableStateOf<String?>(null) } // conversation open in the chat sheet
+        var pointItems by remember { mutableStateOf<Pending?>(null) } // files waiting for the camera to find a PC
+        var roomItems by remember { mutableStateOf<Pending?>(null) } // files picked for a room, waiting for its name
+        val roomOpen by engine.room.collectAsStateWithLifecycle()
 
         LaunchedEffect(Unit) { engine.messages.collect { snack.showSnackbar(it) } }
         LaunchedEffect(Unit) { engine.receivedText.collect { incomingText = it } }
@@ -189,6 +194,23 @@ fun NearboxScreen(activity: MainActivity, engine: Engine) {
             if (uri != null) { Picks.persist(ctx, uri); prepareAndSend(emptyList(), listOf(uri)) }
         }
         val camera = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok -> if (ok) scanning = true }
+        val scanCamera = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok -> if (ok) scanOpen = true }
+        val pointCamera = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok -> if (ok) sheet = "point" else pointItems = null }
+        fun startPoint(p: Pending) {
+            pointItems = p
+            if (ContextCompat.checkSelfPermission(ctx, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) sheet = "point"
+            else pointCamera.launch(Manifest.permission.CAMERA)
+        }
+        val pickPointMedia = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(50)) { uris ->
+            if (uris.isNotEmpty()) { preparing = true; engine.prepare(uris, emptyList()) { items, dirs -> activity.runOnUiThread { preparing = false; if (items.isNotEmpty()) startPoint(Pending(items, dirs)) } } }
+        }
+        fun roomPrepare(uris: List<Uri>, trees: List<Uri>) {
+            if (uris.isEmpty() && trees.isEmpty()) return
+            preparing = true
+            engine.prepare(uris, trees) { items, dirs -> activity.runOnUiThread { preparing = false; if (items.isNotEmpty()) { roomItems = Pending(items, dirs); sheet = "room" } } }
+        }
+        val pickRoomFiles = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris -> uris.forEach { Picks.persist(ctx, it) }; roomPrepare(uris, emptyList()) }
+        val pickRoomTree = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri -> if (uri != null) { Picks.persist(ctx, uri); roomPrepare(emptyList(), listOf(uri)) } }
         val pickSyncTree = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
             if (uri != null) {
                 Picks.persist(ctx, uri)
@@ -213,6 +235,7 @@ fun NearboxScreen(activity: MainActivity, engine: Engine) {
                                 pending?.let { p -> engine.send(d, p.items, p.dirs); pending = null }
                             },
                             onToggle = { d -> selected = targets().map { it.id }.toSet().let { s -> if (d.id in s) s - d.id else s + d.id } },
+                            onRoom = { d -> d.room?.let { r -> openWeb(ctx, r.url(d.ip)) } },
                         )
                     }
                 }
@@ -224,6 +247,15 @@ fun NearboxScreen(activity: MainActivity, engine: Engine) {
                         onMedia = { pickMedia.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)) },
                         onFolder = { pickTree.launch(null) },
                         onText = { textDraft = ""; sheet = "text" },
+                        onScan = {
+                            if (ContextCompat.checkSelfPermission(ctx, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) scanOpen = true
+                            else scanCamera.launch(Manifest.permission.CAMERA)
+                        },
+                        onPoint = { pickPointMedia.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)) },
+                        onRoom = { sheet = "room" },
+                        onChat = { chatWith = null; sheet = "chat" },
+                        unread = devices.sumOf { it.unread },
+                        roomOpen = roomOpen != null,
                     )
                 }
                 item {
@@ -231,9 +263,10 @@ fun NearboxScreen(activity: MainActivity, engine: Engine) {
                         onBackground = { engine.setBackgroundReceive(it) })
                 }
                 item { SyncCard(settings.sync, syncUi, devices, engine, onSetup = { pickSyncTree.launch(null) }) }
-                if (transfers.isNotEmpty()) {
+                val shown = transfers.values.filter { it.kind != "chat" }
+                if (shown.isNotEmpty()) {
                     item { SectionTitle("In progress") }
-                    items(transfers.values.toList(), key = { "t" + it.id }) { t -> TransferCard(t, engine) }
+                    items(shown, key = { "t" + it.id }) { t -> TransferCard(t, engine) }
                 }
                 item {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -250,6 +283,7 @@ fun NearboxScreen(activity: MainActivity, engine: Engine) {
 
         offers.firstOrNull()?.let { o -> OfferDialog(o) { accept, remember, auto -> engine.respond(o.id, accept, remember, auto) } }
         incomingText?.let { t -> TextReceivedDialog(t) { incomingText = null } }
+        if (scanOpen) ScanScreen(engine, devices) { scanOpen = false }
 
         when (sheet) {
             "settings" -> ModalBottomSheet(onDismissRequest = { sheet = null }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
@@ -280,8 +314,24 @@ fun NearboxScreen(activity: MainActivity, engine: Engine) {
                     syncTree = null; sheet = null
                 }
             }
+            "chat" -> ModalBottomSheet(onDismissRequest = { sheet = null; chatWith = null; engine.openChat = null }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+                ChatSheet(engine, devices, chatWith) { chatWith = it }
+            }
+            "room" -> ModalBottomSheet(onDismissRequest = { sheet = null; roomItems = null }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+                RoomSheet(engine, roomItems, onPickFiles = { pickRoomFiles.launch(arrayOf("*/*")) }, onPickFolder = { pickRoomTree.launch(null) },
+                    onStart = { name -> roomItems?.let { engine.startRoom(it.items, name) }; roomItems = null })
+            }
+            "point" -> ModalBottomSheet(onDismissRequest = { sheet = null; pointItems = null }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+                PointSheet(pointItems?.items?.size ?: 0) { text ->
+                    val link = Direct.parse(text)
+                    val p = pointItems
+                    if (link?.id == null || link.point == null) scope.launch { snack.showSnackbar("That isn't a Nearbox code on a PC. Point at the code under Receive in Nearbox on the PC.") }
+                    else if (p != null) { engine.pointSend(link, p.items, p.dirs); scope.launch { snack.showSnackbar("Sending to ${link.name ?: "the PC"}…") } }
+                    pointItems = null; pending = null; sheet = null
+                }
+            }
             "pick" -> ModalBottomSheet(onDismissRequest = { sheet = null; pending = null }) {
-                PickDeviceSheet(devices, pending?.items?.size ?: 0) { d ->
+                PickDeviceSheet(devices, pending?.items?.size ?: 0, onPoint = { pending?.let { p -> startPoint(p) } }) { d ->
                     pending?.let { p -> engine.send(d, p.items, p.dirs) }
                     selected = setOf(d.id); pending = null; sheet = null
                 }
@@ -292,6 +342,8 @@ fun NearboxScreen(activity: MainActivity, engine: Engine) {
 
 /** Opens a pairing link or address: joins the PC's network if the link has one, then adds the PC. */
 private fun handleLink(activity: MainActivity, engine: Engine, text: String, msg: (String) -> Unit) {
+    // A room's code opens its page in the browser.
+    if (text.trim().startsWith("http://", ignoreCase = true)) { openWeb(activity, text.trim()); return }
     val link = Direct.parse(text) ?: run { msg("That isn't a Nearbox code."); return }
     if (link.ssid != null && link.password != null) {
         msg("Joining ${link.ssid}… Android will ask you to allow it.")
@@ -349,14 +401,14 @@ fun Logo(size: Int) {
 }
 
 @Composable
-private fun Dot(c: Color) = Box(Modifier.size(8.dp).clip(CircleShape).background(c))
+internal fun Dot(c: Color) = Box(Modifier.size(8.dp).clip(CircleShape).background(c))
 
 @Composable
 private fun SectionTitle(t: String) =
     Text(t.uppercase(), style = MaterialTheme.typography.labelMedium, color = LocalExtra.current.muted, modifier = Modifier.padding(top = 6.dp))
 
 @Composable
-private fun Card(modifier: Modifier = Modifier, content: @Composable () -> Unit) {
+internal fun Card(modifier: Modifier = Modifier, content: @Composable () -> Unit) {
     Surface(
         modifier = modifier.fillMaxWidth().border(1.dp, LocalExtra.current.line, RoundedCornerShape(22.dp)),
         shape = RoundedCornerShape(22.dp), color = MaterialTheme.colorScheme.surface, shadowElevation = 1.dp,
@@ -380,7 +432,7 @@ private fun Section(title: String, action: String? = null, onAction: () -> Unit 
 }
 
 @Composable
-private fun DeviceRow(devices: List<Device>, selected: Set<String>, onClick: (Device) -> Unit, onToggle: (Device) -> Unit) {
+private fun DeviceRow(devices: List<Device>, selected: Set<String>, onClick: (Device) -> Unit, onToggle: (Device) -> Unit, onRoom: (Device) -> Unit = {}) {
     if (devices.isEmpty()) {
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(vertical = 6.dp)) {
             Radar()
@@ -394,7 +446,7 @@ private fun DeviceRow(devices: List<Device>, selected: Set<String>, onClick: (De
         return
     }
     LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        items(devices, key = { it.id }) { d -> DeviceCard(d, d.id in selected, showTick = devices.size > 1, onToggle = { onToggle(d) }) { onClick(d) } }
+        items(devices, key = { it.id }) { d -> DeviceCard(d, d.id in selected, showTick = devices.size > 1, onToggle = { onToggle(d) }, onRoom = { onRoom(d) }) { onClick(d) } }
     }
     if (devices.size > 1) {
         Spacer(Modifier.height(8.dp))
@@ -421,7 +473,7 @@ private fun Radar() {
 }
 
 @Composable
-private fun DeviceCard(d: Device, selected: Boolean, showTick: Boolean, onToggle: () -> Unit, onClick: () -> Unit) {
+private fun DeviceCard(d: Device, selected: Boolean, showTick: Boolean, onToggle: () -> Unit, onRoom: () -> Unit = {}, onClick: () -> Unit) {
     val ex = LocalExtra.current
     Column(
         Modifier.width(150.dp).clip(RoundedCornerShape(18.dp))
@@ -433,6 +485,8 @@ private fun DeviceCard(d: Device, selected: Boolean, showTick: Boolean, onToggle
                 Icon(if (d.dev == DevType.PC) Glyphs.Pc else Glyphs.Phone, null, tint = Color.White, modifier = Modifier.size(22.dp))
             }
             Spacer(Modifier.weight(1f))
+            if (d.unread > 0) Text("${d.unread}", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = Color.White,
+                modifier = Modifier.padding(end = 4.dp).clip(RoundedCornerShape(99.dp)).background(MaterialTheme.colorScheme.primary).padding(horizontal = 7.dp, vertical = 2.dp))
             if (d.trusted) Text("TRUSTED", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = Warn,
                 modifier = Modifier.clip(RoundedCornerShape(99.dp)).background(Warn.copy(alpha = 0.14f)).padding(horizontal = 6.dp, vertical = 2.dp))
         }
@@ -454,11 +508,19 @@ private fun DeviceCard(d: Device, selected: Boolean, showTick: Boolean, onToggle
                 ) { if (selected) Text("✓", color = Color.White, fontSize = 13.sp, fontWeight = FontWeight.Bold) }
             }
         }
+        d.room?.let { r ->
+            Spacer(Modifier.height(8.dp))
+            Text("Room: ${r.name} ›", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable(onClickLabel = "Open ${r.name}", onClick = onRoom).padding(vertical = 2.dp))
+        }
     }
 }
 
 @Composable
-private fun SendCard(targets: List<Device>, preparing: Boolean, onFiles: () -> Unit, onMedia: () -> Unit, onFolder: () -> Unit, onText: () -> Unit) {
+private fun SendCard(
+    targets: List<Device>, preparing: Boolean, onFiles: () -> Unit, onMedia: () -> Unit, onFolder: () -> Unit, onText: () -> Unit,
+    onScan: () -> Unit = {}, onPoint: () -> Unit = {}, onRoom: () -> Unit = {}, onChat: () -> Unit = {}, unread: Int = 0, roomOpen: Boolean = false,
+) {
     Surface(shape = RoundedCornerShape(24.dp), color = Color.Transparent, modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.background(BrandGradient).padding(20.dp)) {
             Text(
@@ -480,6 +542,13 @@ private fun SendCard(targets: List<Device>, preparing: Boolean, onFiles: () -> U
                 SendButton(Glyphs.File, "Files", Modifier.weight(1f), onFiles)
                 SendButton(Glyphs.Folder, "Folder", Modifier.weight(1f), onFolder)
                 SendButton(Glyphs.File, "Text", Modifier.weight(1f), onText)
+            }
+            Spacer(Modifier.height(10.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                SendButton(Glyphs.Scan, "Scan", Modifier.weight(1f), onScan)
+                SendButton(Glyphs.Point, "Point", Modifier.weight(1f), onPoint)
+                SendButton(Glyphs.Room, if (roomOpen) "Room on" else "Room", Modifier.weight(1f), onRoom)
+                SendButton(Glyphs.Chat, if (unread > 0) "Chat ($unread)" else "Chat", Modifier.weight(1f), onChat)
             }
         }
     }
@@ -645,6 +714,7 @@ private fun OfferDialog(o: OfferUi, onAnswer: (Boolean, Boolean, Boolean) -> Uni
         },
         title = {
             Text(when {
+                o.chat -> "${o.peer.name} wants to message you"
                 isText -> "${o.peer.name} wants to send you text"
                 o.sync != null -> "${o.peer.name} wants to sync ${o.files} new file${if (o.files == 1) "" else "s"} from “${o.sync}”"
                 else -> "${o.peer.name} wants to send you ${o.files} file${if (o.files == 1) "" else "s"}"
@@ -652,7 +722,7 @@ private fun OfferDialog(o: OfferUi, onAnswer: (Boolean, Boolean, Boolean) -> Uni
         },
         text = {
             Column {
-                Text((if (isText) "${o.textLen} characters, copied to your clipboard when you accept" else Format.bytes(o.bytes) +
+                Text((if (o.chat) "Accept to start a conversation. Later messages from it arrive without asking" else if (isText) "${o.textLen} characters, copied to your clipboard when you accept" else Format.bytes(o.bytes) +
                     (if (o.haveBytes > 0) " · ${Format.bytes(o.haveBytes)} already here, will resume" else "")) +
                     " · device ${Identity.shortId(o.peer.id)}", color = ex.muted, style = MaterialTheme.typography.bodySmall)
                 Spacer(Modifier.height(10.dp))
@@ -692,11 +762,17 @@ private fun OfferDialog(o: OfferUi, onAnswer: (Boolean, Boolean, Boolean) -> Uni
 }
 
 @Composable
-private fun PickDeviceSheet(devices: List<Device>, count: Int, title: String? = null, note: String? = null, onPick: (Device) -> Unit) {
+internal fun PickDeviceSheet(devices: List<Device>, count: Int, title: String? = null, note: String? = null, onPoint: (() -> Unit)? = null, onPick: (Device) -> Unit) {
     Column(Modifier.padding(start = 20.dp, end = 20.dp, bottom = 32.dp)) {
         Text(title ?: "Send $count file${if (count == 1) "" else "s"} to…", style = MaterialTheme.typography.titleLarge)
         if (note != null) Text(note, style = MaterialTheme.typography.bodySmall, color = LocalExtra.current.muted)
         Spacer(Modifier.height(14.dp))
+        if (onPoint != null) {
+            OutlinedButton(onClick = onPoint, modifier = Modifier.fillMaxWidth()) {
+                Icon(Glyphs.Point, null); Spacer(Modifier.width(8.dp)); Text("Point at a PC's screen")
+            }
+            Spacer(Modifier.height(10.dp))
+        }
         if (devices.isEmpty()) Row(verticalAlignment = Alignment.CenterVertically) {
             Radar(); Spacer(Modifier.width(12.dp)); Text("Looking for devices… Open Nearbox on the other device.", color = LocalExtra.current.muted)
         }
@@ -762,7 +838,7 @@ private fun SettingsSheet(engine: Engine) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun Segmented(options: List<Pair<String, String>>, value: String, onChange: (String) -> Unit) {
+internal fun Segmented(options: List<Pair<String, String>>, value: String, onChange: (String) -> Unit) {
     SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
         options.forEachIndexed { i, (v, label) ->
             SegmentedButton(selected = v == value, onClick = { onChange(v) }, shape = SegmentedButtonDefaults.itemShape(i, options.size)) { Text(label) }
@@ -779,7 +855,7 @@ private fun ConnectSheet(
     onScanned: (String) -> Unit,
     onMessage: (String) -> Unit,
 ) {
-    var hotspot by remember { mutableStateOf<Direct.PhoneHotspot?>(null) }
+    val hotspot by engine.hotspot.collectAsStateWithLifecycle()
     var starting by remember { mutableStateOf(false) }
     var address by remember { mutableStateOf("") }
     var showMine by remember { mutableStateOf(false) }
@@ -789,7 +865,7 @@ private fun ConnectSheet(
             starting = true
             Direct.startHotspot(activity) { h, err ->
                 starting = false
-                hotspot = h
+                engine.hotspot.value = h
                 if (h != null) engine.restartNetworking() else onMessage(err ?: "Couldn't start the hotspot.")
             }
         } else onMessage("Nearbox needs that permission to start the hotspot.")
@@ -855,7 +931,7 @@ private fun ConnectSheet(
                         Text(h.password, style = MaterialTheme.typography.titleMedium, fontFamily = FontFamily.Monospace)
                         Row {
                             TextButton(onClick = { forPc = !forPc }) { Text(if (forPc) "Code for a phone" else "Code for a PC") }
-                            TextButton(onClick = { h.stop(); hotspot = null; engine.restartNetworking() }) { Text("Stop") }
+                            TextButton(onClick = { h.stop(); engine.hotspot.value = null; engine.restartNetworking() }) { Text("Stop") }
                         }
                     }
                 }

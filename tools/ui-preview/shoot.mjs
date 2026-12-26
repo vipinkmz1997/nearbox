@@ -7,11 +7,19 @@ mkdirSync(out, { recursive: true });
 const page = resolve("windows/ui/preview.html");
 const browser = await chromium.launch();
 const ctx = await browser.newContext({ viewport: { width: 1100, height: 740 }, deviceScaleFactor: 1 });
-for (const scene of ["home", "empty", "offer", "home-dark", "offer-dark", "offer-text", "share", "sync-paused", "multi", "multi-dark"]) {
+for (const scene of ["home", "empty", "offer", "home-dark", "offer-dark", "offer-text", "share", "sync-paused", "multi", "multi-dark", "room", "chat", "chat-dark"]) {
   const p = await ctx.newPage();
   await p.goto(`file://${page}?scene=${scene}`);
   await p.waitForTimeout(600);
   if (scene.includes("settings")) await p.click("#settingsBtn");
+  if (scene === "room") await p.locator("#roomPanel").scrollIntoViewIfNeeded();
+  if (scene.startsWith("chat")) {
+    await p.click("#chatBtn");
+    await p.waitForTimeout(200);
+    await p.locator(".conv").first().click();
+    await p.waitForTimeout(300);
+    if (!(await p.locator(".bubble").count())) { console.error("::error::conversation didn't open"); process.exit(1); }
+  }
   if (scene.startsWith("multi")) {
     // Pick both devices: click the first, Ctrl+click the second.
     await p.locator(".device").nth(0).click();

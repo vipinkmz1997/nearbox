@@ -18,6 +18,10 @@
       </div>
       <div class="top-right">
         <button class="status-pill" id="statusPill" title="Who can send you files"></button>
+        <button class="icon-btn" id="chatBtn" title="Messages" aria-label="Messages">
+          <svg viewBox="0 0 24 24"><path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12Z"/></svg>
+          <span class="count hidden" id="chatCount"></span>
+        </button>
         <button class="icon-btn" id="settingsBtn" title="Settings" aria-label="Settings">
           <svg viewBox="0 0 24 24"><path d="M12 15.5a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7Z"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.9-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.6 1.7 1.7 0 0 0-1.9.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.9 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.6-1.1 1.7 1.7 0 0 0-.3-1.9l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.9.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.9-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.9V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1Z"/></svg>
         </button>
@@ -60,6 +64,7 @@
             <div class="receive-text">
               <div class="strong">Scan with Nearbox on your phone</div>
               <div class="muted small">Or just open Nearbox on a phone on the same Wi-Fi. Transfers ask for your OK first, unless you let a trusted device in without asking.</div>
+              <div class="muted small point-hint"><b>Point to send:</b> in Nearbox on your phone, tap <b>Point</b> and aim at this code. What you picked arrives here without a question.</div>
               <div class="save-to">
                 <span class="muted small">Saving to</span>
                 <button class="chip" id="saveDirBtn" title="Change folder"></button>
@@ -76,6 +81,14 @@
           <span class="muted small" id="syncHint"></span>
         </div>
         <div id="syncBody"></div>
+      </section>
+
+      <section class="panel room-panel" id="roomPanel">
+        <div class="panel-head">
+          <h2>Share with a room</h2>
+          <span class="muted small" id="roomHint"></span>
+        </div>
+        <div id="roomBody"></div>
       </section>
 
       <section class="panel">
@@ -97,6 +110,11 @@
   <!-- Files handed over from Explorer -->
   <div class="overlay hidden" id="shareOverlay">
     <div class="modal" id="shareModal"></div>
+  </div>
+
+  <!-- Messages -->
+  <div class="overlay hidden" id="chatOverlay">
+    <aside class="drawer chat-drawer" id="chatDrawer"></aside>
   </div>
 
   <!-- Settings -->

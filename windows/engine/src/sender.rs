@@ -31,6 +31,8 @@ pub struct SendRequest {
     pub empty_dirs: Vec<String>,
     pub text: Option<String>,
     pub sync: Option<String>,
+    /// Send `text` as a chat message.
+    pub chat: bool,
 }
 
 pub fn new_transfer_id() -> String {
@@ -169,6 +171,7 @@ async fn run(
             dirs: req.empty_dirs.clone(),
             text: req.text.clone(),
             sync: req.sync.clone(),
+            chat: req.chat,
         },
     )
     .await?;

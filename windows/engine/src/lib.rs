@@ -14,6 +14,7 @@ pub mod messages;
 pub mod paths;
 pub mod progress;
 pub mod receiver;
+pub mod room;
 pub mod sender;
 pub mod space;
 pub mod store;
@@ -37,9 +38,10 @@ pub const MULTICAST_GROUP: std::net::Ipv4Addr = std::net::Ipv4Addr::new(239, 255
 /// Data chunk size and the size of the per-transfer IO buffer.
 pub const CHUNK: usize = 1 << 20;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, serde::Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
 pub enum DevType {
+    #[default]
     Pc,
     Android,
 }
@@ -61,13 +63,18 @@ impl DevType {
 }
 
 /// Settings of this device that may change while the app runs.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct LocalInfo {
     pub name: String,
     pub dev: DevType,
     pub receive_dir: PathBuf,
     /// Token shown in this device's QR code (16 bytes hex).
     pub qr_token: String,
+    /// Short-lived "point to send" tokens shown in the QR code right now (newest first). A sender
+    /// that presents one has just scanned this screen, so its offer may be accepted without asking.
+    pub point_tokens: Vec<String>,
+    /// Room this device is broadcasting, announced in discovery.
+    pub room: Option<discovery::RoomAd>,
 }
 
 pub type Shared<T> = Arc<RwLock<T>>;
@@ -107,6 +114,10 @@ pub struct IncomingOffer {
     pub text: Option<String>,
     /// Folder sync label (top folder name the files share).
     pub sync: Option<String>,
+    /// A chat message (the text is the message).
+    pub chat: bool,
+    /// The sender presented a current "point to send" token from this screen's QR code.
+    pub point: bool,
     pub responder: oneshot::Sender<Decision>,
 }
 
@@ -167,6 +178,8 @@ pub struct TransferReport {
 
 /// Longest text accepted in one offer.
 pub const MAX_TEXT: usize = 1 << 20;
+/// Longest chat message.
+pub const MAX_CHAT: usize = 16 << 10;
 
 /// Events the engine reports to the app.
 pub enum Event {

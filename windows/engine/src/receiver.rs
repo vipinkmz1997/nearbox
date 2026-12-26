@@ -135,6 +135,7 @@ struct Pairing {
     peer: PeerInfo,
     sas: String,
     qr_verified: bool,
+    point: bool,
 }
 
 async fn pair(ctx: &Ctx, rd: &mut Rd, wr: &mut Wr, peer_id: &str, addr: SocketAddr) -> Result<Pairing> {
@@ -143,9 +144,9 @@ async fn pair(ctx: &Ctx, rd: &mut Rd, wr: &mut Wr, peer_id: &str, addr: SocketAd
         Msg::Hello { .. } => return proto("unsupported hello"),
         m => return proto(format!("expected hello, got {}", m.name())),
     };
-    let (my_name, my_dev, qr_token) = {
+    let (my_name, my_dev, qr_token, point_tokens) = {
         let l = ctx.local.read().unwrap();
-        (l.name.clone(), l.dev, l.qr_token.clone())
+        (l.name.clone(), l.dev, l.qr_token.clone(), l.point_tokens.clone())
     };
     let nonce_b = random_hex(32);
     write_msg(wr, &Msg::Hello { v: PROTOCOL_VERSION, name: my_name, dev: my_dev.as_str().into(), commit: None, nonce: Some(nonce_b.clone()), token: None })
@@ -159,19 +160,21 @@ async fn pair(ctx: &Ctx, rd: &mut Rd, wr: &mut Wr, peer_id: &str, addr: SocketAd
         return proto("pairing commitment mismatch");
     }
     let sas = sas_code(peer_id, &ctx.identity.device_id, &nonce_a, &nonce_b).ok_or_else(|| Error::Protocol("bad ids".into()))?;
-    let qr_verified = token.map(|t| !qr_token.is_empty() && eq_hex(&t, &qr_token)).unwrap_or(false);
+    let point = token.as_deref().is_some_and(|t| point_tokens.iter().any(|p| !p.is_empty() && eq_hex(t, p)));
+    let qr_verified = point || token.map(|t| !qr_token.is_empty() && eq_hex(&t, &qr_token)).unwrap_or(false);
     let name: String = name.chars().filter(|c| !c.is_control()).take(64).collect();
     Ok(Pairing {
         peer: PeerInfo { id: peer_id.to_string(), name, dev: DevType::parse(&dev), addr: addr.ip().to_string() },
         sas,
         qr_verified,
+        point,
     })
 }
 
 async fn session(ctx: &Ctx, rd: &mut Rd, wr: &mut Wr, peer_id: &str, addr: SocketAddr, pending_key: &mut Option<String>) -> Result<()> {
     let pairing = pair(ctx, rd, wr, peer_id, addr).await?;
-    let (transfer_id, wire_files, wire_dirs, text, sync) = match read_msg(rd, MSG_SECS, "offer").await? {
-        Msg::Offer { id, files, dirs, text, sync } => (id, files, dirs, text, sync),
+    let (transfer_id, wire_files, wire_dirs, text, sync, chat) = match read_msg(rd, MSG_SECS, "offer").await? {
+        Msg::Offer { id, files, dirs, text, sync, chat } => (id, files, dirs, text, sync, chat),
         m => return proto(format!("expected offer, got {}", m.name())),
     };
     let decline = |reason: &str| Msg::Decline { reason: reason.to_string() };
@@ -181,6 +184,8 @@ async fn session(ctx: &Ctx, rd: &mut Rd, wr: &mut Wr, peer_id: &str, addr: Socke
     let mut dirs = Vec::new();
     let mut valid = !wire_files.is_empty() || !wire_dirs.is_empty() || text.as_deref().is_some_and(|t| !t.is_empty());
     valid &= text.as_ref().map_or(true, |t| t.len() <= crate::MAX_TEXT);
+    // A chat message is text only.
+    valid &= !chat || (wire_files.is_empty() && wire_dirs.is_empty() && sync.is_none() && text.as_deref().is_some_and(|t| t.len() <= crate::MAX_CHAT));
     // A sync label is one safe folder name; every file must sit inside it.
     let sync = match sync {
         Some(label) => match sanitize(&label) {
@@ -301,6 +306,8 @@ async fn session(ctx: &Ctx, rd: &mut Rd, wr: &mut Wr, peer_id: &str, addr: Socke
         already_have_bytes: have_total,
         text: text.clone(),
         sync: sync.clone(),
+        chat,
+        point: pairing.point,
         responder: resp_tx,
     }));
     let decision = tokio::select! {

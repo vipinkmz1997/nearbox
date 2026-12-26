@@ -62,7 +62,21 @@ About 15 minutes. You need: a Windows 10 (21H2+) or 11 PC, an Android 10+ phone,
 | 23 | No shared Wi-Fi: start the PC network (or a phone hotspot) and have two devices join it, then send to both at once as in test 21. | Both joined devices appear and both get the files. |
 | 24 | Phone in dark mode: look at **Recent**, the device names and the Nearbox title. | All text is readable. |
 
-## 5. Connect directly (no shared Wi-Fi)
+## 5. New in 0.4.0
+
+| # | Do this | Expect |
+|---|---|---|
+| 25 | PC: **Share with a room → Share a folder**, name it. On a phone *without* Nearbox (same Wi-Fi), scan the code with the Camera app. | The browser opens the room with the folder's files. Tick a few and press **Download**: they arrive in the phone's Downloads. The PC's counters go up. |
+| 26 | Same room, on a phone *with* Nearbox. | The PC's card shows **Room: *name***. Tapping it opens the same page. |
+| 27 | Phone: **Room → Share files**, then open it from the PC's device card or another phone. | Same as 25, the other way round. Lock the phone for a minute: the room stays open. |
+| 28 | PC: **Connect directly → Start PC network**, then open a room. | The room shows two codes: join the Wi-Fi first, then open the room. A phone with no other Wi-Fi can download. |
+| 29 | Phone: **Scan**, photograph a page on a darker table, keep it, add a second page, **Done**, pick the PC. | The corners sit on the page edges (drag any that don't). The PC receives one PDF with two straight, clean pages. Try **Black and white** and **Photo** too. |
+| 30 | Phone: **Chat**, pick the PC, send "hi". | The PC asks once (with a code), then shows the conversation. Reply from the PC: it appears on the phone with no question. Later messages need no Accept either way. |
+| 31 | Turn the other device's Wi-Fi off and send a message. | It shows **Not delivered · tap to try again**. Turn Wi-Fi on and tap it: it arrives. |
+| 32 | Phone: **Point**, pick two photos, aim at the code under **Receive** on the PC. | The photos arrive on the PC with no Accept. A photo of the code taken a few minutes earlier doesn't work without an Accept. |
+| 33 | In Gallery, share a photo to Nearbox, choose **Point at a PC's screen** (shown when there's no single device to pick), aim at the PC. | The photo arrives on the PC. |
+
+## 6. Connect directly (no shared Wi-Fi)
 
 These depend on your hardware, so they are the least tested parts.
 
@@ -79,7 +93,7 @@ These depend on your hardware, so they are the least tested parts.
   seeing each other), type the address from the other device's settings into
   **Add by address** (PC) or **Connect directly → Or type the other device's address** (phone).
 
-## 6. Things that are expected
+## 7. Things that are expected
 
 - The phone receives only while Nearbox is open, or for 10 minutes after you switch on
   **Keep receiving in the background** (Android doesn't allow apps to listen all day).
@@ -94,8 +108,14 @@ These depend on your hardware, so they are the least tested parts.
 - Folder sync copies new and changed files only; deleting a photo on the phone doesn't delete
   the copy on the PC. It runs while Nearbox is open (or receiving in the background) on both.
 - Nearbox never starts a hotspot by itself. Starting one is a tap under **Connect directly**.
+- A room is for people on the same network. If a phone's browser can't open the room page, turning
+  off that phone's mobile data for a moment usually helps (some phones send pages over mobile data
+  when the Wi-Fi has no internet).
+- Point to send needs the Nearbox window visible on the PC, with its code on screen. The code
+  changes every 30 seconds, so an old photo of it doesn't let anyone send without asking.
+- Scan to PC finds a page best when it lies on a darker surface. If the corners are off, drag them.
 
-## 7. What to send me
+## 8. What to send me
 
 For each test: worked / didn't work, and what you saw. For speed: file size, time, the
 speed shown, whether the PC was on Wi-Fi or Ethernet, and your phone model. If something

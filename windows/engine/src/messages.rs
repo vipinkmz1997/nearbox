@@ -53,6 +53,9 @@ pub enum Msg {
         /// Folder sync: files go into this folder on the receiver, merged with what is there.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         sync: Option<String>,
+        /// A chat message (with `text`): shown in the conversation, not put on the clipboard.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        chat: bool,
     },
     Accept {
         files: Vec<AcceptFile>,

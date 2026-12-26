@@ -34,7 +34,7 @@ async fn main() {
     let idir = PathBuf::from(arg(&args, "--identity").unwrap_or_else(|| ".nearbox-cli".into()));
     let identity = Arc::new(Identity::load_or_create(&idir).expect("identity"));
     let name = arg(&args, "--name").unwrap_or_else(|| "nearbox-cli".into());
-    let local = |dir: PathBuf| LocalInfo { name: name.clone(), dev: DevType::Pc, receive_dir: dir, qr_token: arg(&args, "--token").unwrap_or_default() };
+    let local = |dir: PathBuf| LocalInfo { name: name.clone(), dev: DevType::Pc, receive_dir: dir, qr_token: arg(&args, "--token").unwrap_or_default(), point_tokens: arg(&args, "--point").into_iter().collect(), ..Default::default() };
 
     match cmd.as_str() {
         "id" => out(json!({"event":"id","id":identity.device_id})),
@@ -53,7 +53,7 @@ async fn main() {
             while let Some(ev) = rx.recv().await {
                 match ev {
                     Event::Offer(o) => {
-                        out(json!({"event":"offer","id":o.transfer_id,"from":o.peer,"sas":o.sas,"files":o.files.len(),"bytes":o.total_bytes,"have":o.already_have_bytes,"qr":o.qr_verified,"text":o.text,"sync":o.sync}));
+                        out(json!({"event":"offer","id":o.transfer_id,"from":o.peer,"sas":o.sas,"files":o.files.len(),"bytes":o.total_bytes,"have":o.already_have_bytes,"qr":o.qr_verified,"text":o.text,"sync":o.sync,"chat":o.chat,"point":o.point}));
                         let _ = o.responder.send(if decline { Decision::Decline } else { Decision::Accept });
                     }
                     Event::Progress(p) => {
@@ -101,6 +101,7 @@ async fn main() {
                 empty_dirs: sel.empty_dirs,
                 text: arg(&args, "--text"),
                 sync: arg(&args, "--sync"),
+                chat: args.iter().any(|a| a == "--chat"),
             };
             let cancel_after: Option<u64> = arg(&args, "--cancel-after").and_then(|v| v.parse().ok());
             let pause_after: Option<u64> = arg(&args, "--pause-after").and_then(|v| v.parse().ok());

@@ -51,6 +51,10 @@ data class Device(
     val manual: Boolean,
     /** QR token, when this device was added by scanning its code. */
     val token: String? = null,
+    /** A room this device is broadcasting. */
+    val room: app.nearbox.core.RoomAd? = null,
+    /** Unread chat messages from this device. */
+    val unread: Int = 0,
 ) {
     val receiving: Boolean get() = port > 0
 }
@@ -70,7 +74,7 @@ data class TransferUi(
     val filesTotal: Int = 0,
     val currentFile: String = "",
     val speedBps: Double = 0.0,
-    /** files | text | sync */
+    /** files | text | sync | chat */
     val kind: String = "files",
 )
 
@@ -88,6 +92,8 @@ data class OfferUi(
     val text: String? = null,
     val textLen: Int = 0,
     val sync: String? = null,
+    /** A chat message from a device that hasn't been allowed to message yet. */
+    val chat: Boolean = false,
 )
 
 /** What the folder sync is doing, for the screen. */
@@ -166,6 +172,14 @@ class Engine(private val ctx: Context) : EngineListener {
     private val reconnect = ConcurrentHashMap<String, Reconnect>()
     /** Reports for these sends are final (stopped by the user, or reconnecting gave up). */
     private val noRetry = ConcurrentHashMap.newKeySet<String>()
+    /** Conversations by device id. */
+    val chats = ChatStore(ctx)
+    /** Chat sends: transfer id -> (device id, message id). */
+    private val chatSends = ConcurrentHashMap<String, Pair<String, String>>()
+    /** The room this phone is broadcasting. */
+    val room = MutableStateFlow<app.nearbox.core.RoomServer?>(null)
+    /** The phone's own hotspot ("Connect directly"), if started. */
+    val hotspot = MutableStateFlow<Direct.PhoneHotspot?>(null)
     private var receiver: Receiver? = null
     private var discovery: Discovery? = null
     private var multicastLock: WifiManager.MulticastLock? = null
@@ -193,7 +207,7 @@ class Engine(private val ctx: Context) : EngineListener {
     fun refreshServices() {
         val now = System.currentTimeMillis()
         if (_backgroundUntil.value in 1 until now) _backgroundUntil.value = 0
-        val wanted = uiVisible > 0 || _backgroundUntil.value > now || activeTransfers > 0
+        val wanted = uiVisible > 0 || _backgroundUntil.value > now || activeTransfers > 0 || room.value != null
         val mode = prefs.settings.value.receiveMode
         val receive = wanted && mode != "off"
         if (receive && receiver == null) {
@@ -203,7 +217,7 @@ class Engine(private val ctx: Context) : EngineListener {
             receiver?.stop(); receiver = null
         }
         _receiving.value = receiver != null
-        val discover = uiVisible > 0 || _backgroundUntil.value > now
+        val discover = uiVisible > 0 || _backgroundUntil.value > now || room.value != null
         if (discover && discovery == null) {
             val wm = ctx.applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
             multicastLock = wm.createMulticastLock("nearbox").apply { setReferenceCounted(false); acquire() }
@@ -232,21 +246,22 @@ class Engine(private val ctx: Context) : EngineListener {
         refreshServices()
     }
 
-    fun needsService(): Boolean = activeTransfers > 0 || _backgroundUntil.value > System.currentTimeMillis()
+    fun needsService(): Boolean = activeTransfers > 0 || _backgroundUntil.value > System.currentTimeMillis() || room.value != null
 
     // ---------------- devices ----------------
 
     private fun rebuildDevices() {
         val trusted = prefs.settings.value.trusted.associateBy { it.id }
+        val convs = chats.flow.value
         val before = _devices.value
         val list = ArrayList<Device>()
         val seen = HashSet<String>()
         for (p in discovered.value) {
             seen.add(p.id)
-            list.add(Device(p.id, p.name, p.dev, p.ip, p.port, p.id in trusted, false, manual.value[p.id]?.token))
+            list.add(Device(p.id, p.name, p.dev, p.ip, p.port, p.id in trusted, false, manual.value[p.id]?.token, p.room, convs[p.id]?.unread ?: 0))
             trusted[p.id]?.let { t -> if (t.name != p.name) prefs.update { s -> s.copy(trusted = s.trusted.map { if (it.id == p.id) it.copy(name = p.name) else it }) } }
         }
-        for (m in manual.value.values) if (m.id !in seen) list.add(m.copy(trusted = m.id in trusted))
+        for (m in manual.value.values) if (m.id !in seen) list.add(m.copy(trusted = m.id in trusted, unread = convs[m.id]?.unread ?: 0))
         list.sortWith(compareBy<Device>({ !it.trusted }, { it.name.lowercase() }))
         _devices.value = list
         // A device that came back: reconnect its interrupted sends now.
@@ -354,9 +369,9 @@ class Engine(private val ctx: Context) : EngineListener {
 
     private fun sendTo(
         host: String, port: Int, expectedId: String?, token: String?, name: String, dev: DevType, items: List<PickedItem>,
-        emptyDirs: List<String>, transferId: String, text: String? = null, sync: String? = null,
+        emptyDirs: List<String>, transferId: String, text: String? = null, sync: String? = null, chat: Boolean = false,
     ) {
-        val kind = if (sync != null) "sync" else if (text != null && items.isEmpty()) "text" else "files"
+        val kind = if (chat) "chat" else if (sync != null) "sync" else if (text != null && items.isEmpty()) "text" else "files"
         // A reconnect keeps showing how far it got.
         val before = _transfers.value[transferId]?.takeIf { it.status == "reconnecting" }
         _transfers.update { it + (transferId to TransferUi(transferId, true, expectedId ?: "", name, dev, "connecting", bytesDone = before?.bytesDone ?: 0,
@@ -367,7 +382,7 @@ class Engine(private val ctx: Context) : EngineListener {
         refreshServices()
         io.execute {
             val sources = items.map { UriSource(ctx, it) }
-            val report = Sender(identity, local).send(SendRequest(host, port, transferId, sources, emptyDirs, expectedId, token, text, sync), this, control)
+            val report = Sender(identity, local).send(SendRequest(host, port, transferId, sources, emptyDirs, expectedId, token, text, sync, chat), this, control)
             controls.remove(transferId)
             onFinished(report)
         }
@@ -517,6 +532,7 @@ class Engine(private val ctx: Context) : EngineListener {
                 approved[approvalKey(offer.peer.id, id)] = System.currentTimeMillis()
                 if (approved.size > 500) approved.values.removeIf { it < System.currentTimeMillis() - APPROVED_KEEP_MS }
                 prefs.saveApproved(HashMap(approved))
+                if (offer.chat) chats.allow(offer.peer.id, offer.peer.name, offer.peer.dev)
             }
             if (remember && offer != null && prefs.settings.value.trusted.none { it.id == offer.peer.id }) {
                 prefs.update { it.copy(trusted = it.trusted + Trusted(offer.peer.id, offer.peer.name, offer.peer.dev, auto)) }
@@ -531,12 +547,14 @@ class Engine(private val ctx: Context) : EngineListener {
         val t = s.trusted.firstOrNull { it.id == offer.peer.id }
         val trusted = t != null
         if (s.receiveMode == "off" || (s.receiveMode == "trusted" && !trusted)) { offer.respond(false); return }
-        recvKind[offer.transferId] = if (offer.sync != null) "sync" else if (offer.text != null && offer.files.isEmpty()) "text" else "files"
-        // Resuming a transfer the user already accepted, or a trusted device let in without asking.
-        if (approved.containsKey(approvalKey(offer.peer.id, offer.transferId)) || t?.autoAccept == true) { offer.respond(true); return }
+        recvKind[offer.transferId] = if (offer.chat) "chat" else if (offer.sync != null) "sync" else if (offer.text != null && offer.files.isEmpty()) "text" else "files"
+        // Resuming a transfer the user already accepted, or a trusted device let in without asking, a device allowed to
+        // message this phone, or a phone that just scanned this phone's code to send (point to send).
+        if (approved.containsKey(approvalKey(offer.peer.id, offer.transferId)) || t?.autoAccept == true ||
+            (offer.chat && chats.allowed(offer.peer.id)) || (offer.point && !offer.chat && offer.sync == null)) { offer.respond(true); return }
         responders[offer.transferId] = offer.respond
         val ui = OfferUi(offer.transferId, offer.peer, offer.sas, trusted, offer.qrVerified, offer.files.size, offer.totalBytes,
-            offer.alreadyHaveBytes, offer.files.take(6).map { it.path }, offer.text?.take(2000), offer.text?.length ?: 0, offer.sync)
+            offer.alreadyHaveBytes, offer.files.take(6).map { it.path }, offer.text?.take(2000), offer.text?.length ?: 0, offer.sync, offer.chat)
         _offers.update { it + ui }
         if (uiVisible == 0) Notifications.showOffer(ctx, ui)
     }
@@ -549,6 +567,10 @@ class Engine(private val ctx: Context) : EngineListener {
     }
 
     override fun onConnected(transferId: String, peer: PeerInfo, sas: String) {
+        chatSends[transferId]?.let { (pid, mid) ->
+            val trusted = prefs.settings.value.trusted.any { it.id == peer.id }
+            chats.setStatus(pid, mid, "waiting", if (trusted) null else sas)
+        }
         _transfers.update { m -> m[transferId]?.let { m + (transferId to it.copy(status = "waiting", sas = sas, peerId = peer.id, peerName = peer.name, peerDev = peer.dev)) } ?: m }
     }
 
@@ -569,6 +591,7 @@ class Engine(private val ctx: Context) : EngineListener {
     }
 
     override fun onFinished(r: TransferReport) {
+        if (finishChat(r)) { refreshServices(); return }
         val view = _transfers.value[r.transferId]
         // The connection dropped after the other device had accepted: keep the transfer on screen and
         // reconnect by itself. The receiver keeps what arrived, so it continues where it stopped.
@@ -640,6 +663,107 @@ class Engine(private val ctx: Context) : EngineListener {
         msg?.let { messages.tryEmit(it) }
         if (!send && outcome == "completed" && text == null && uiVisible == 0) Notifications.showReceived(ctx, peerName, n)
         refreshServices()
+    }
+
+    // ---------------- chat ----------------
+
+    /** The conversation open on screen (its messages are read as they arrive). */
+    @Volatile var openChat: String? = null
+
+    fun sendChat(device: Device, text: String) {
+        val t = text.trim()
+        if (t.isEmpty()) return
+        if (t.toByteArray().size > Protocol.MAX_CHAT) { messages.tryEmit("That message is too long. Send it as text instead."); return }
+        if (!device.receiving) { messages.tryEmit("${device.name} isn't nearby right now."); return }
+        val tid = Crypto.randomHex(16)
+        val mid = Crypto.randomHex(8)
+        chats.send(device.id, device.name, device.dev, mid, t)
+        chatSends[tid] = device.id to mid
+        sendTo(device.ip, device.port, expectedOf(device), device.token, device.name, device.dev, emptyList(), emptyList(), tid, text = t, chat = true)
+    }
+
+    fun retryChat(peerId: String, msgId: String) {
+        val d = _devices.value.firstOrNull { it.id == peerId && it.receiving } ?: run { messages.tryEmit("That device isn't nearby right now."); return }
+        val text = chats.remove(peerId, msgId) ?: return
+        sendChat(d, text)
+    }
+
+    fun readChat(peerId: String) { chats.read(peerId); rebuildDevices() }
+
+    fun clearChat(peerId: String) { chats.clear(peerId); rebuildDevices() }
+
+    /** Chat messages go to their conversation, not to the history. Returns true if [r] was one. */
+    private fun finishChat(r: TransferReport): Boolean {
+        chatSends.remove(r.transferId)?.let { (pid, mid) ->
+            _transfers.update { it - r.transferId }
+            sendMeta.remove(r.transferId); sendDirs.remove(r.transferId); sentText.remove(r.transferId)
+            chats.setStatus(pid, mid, when (r.outcome) { Outcome.Completed -> "sent"; is Outcome.Declined -> "declined"; else -> "failed" }, null)
+            return true
+        }
+        val kind = recvKind[r.transferId] ?: _transfers.value[r.transferId]?.kind
+        if (r.direction != Direction.RECEIVE || kind != "chat") return false
+        recvKind.remove(r.transferId)
+        _transfers.update { it - r.transferId }
+        _offers.update { l -> l.filter { it.id != r.transferId } }
+        val p = r.peer
+        val text = r.text
+        if (p != null && r.outcome == Outcome.Completed && text != null) {
+            val open = openChat == p.id && uiVisible > 0
+            chats.receive(p.id, p.name, p.dev, r.transferId, text, read = open)
+            rebuildDevices()
+            if (!open) {
+                if (uiVisible > 0) messages.tryEmit("${p.name}: ${text.take(80)}") else Notifications.showChat(ctx, p.name, text)
+            }
+        }
+        return true
+    }
+
+    // ---------------- room broadcast ----------------
+
+    /** Shares [items] with everyone nearby: they open the room in a browser and pick files. */
+    fun startRoom(items: List<PickedItem>, name: String) {
+        if (items.isEmpty()) { messages.tryEmit("Nothing to share."); return }
+        io.execute {
+            room.value?.stop()
+            val label = name.trim().filter { !it.isISOControl() }.take(60).ifEmpty { "Files from ${local.name}" }
+            val server = app.nearbox.core.RoomServer(label, items.map { UriSource(ctx, it) })
+            runCatching { server.start() }.onSuccess {
+                room.value = server
+                local.room = server.ad()
+                main.post { refreshServices() }
+            }.onFailure { messages.tryEmit("Couldn't open the room: ${it.message}") }
+        }
+    }
+
+    fun stopRoom() {
+        room.value?.stop()
+        room.value = null
+        local.room = null
+        refreshServices()
+    }
+
+    /** Address for the room's code: the phone's own hotspot when it is on, otherwise its Wi-Fi address. */
+    fun roomHosts(): List<String> {
+        val all = myAddresses()
+        val hs = if (hotspot.value != null) Direct.hotspotIp(null) else null
+        return (listOfNotNull(hs) + all).distinct()
+    }
+
+    // ---------------- point to send, scan to PC ----------------
+
+    /** Sends to the PC whose code the camera just read. Its code's "point" token lets the files in without a question. */
+    fun pointSend(link: Direct.PairLink, items: List<PickedItem>, dirs: List<String> = emptyList()) {
+        val id = link.id ?: run { messages.tryEmit("That code isn't from Nearbox on a PC."); return }
+        val d = _devices.value.firstOrNull { it.id == id && it.receiving }
+        val host = d?.ip ?: link.host
+        val port = d?.port ?: link.port
+        if (host.isEmpty()) { messages.tryEmit("Couldn't find that PC on this network."); return }
+        sendTo(host, port, id, link.point ?: link.token, d?.name ?: link.name ?: "PC", link.dev, items, dirs, Crypto.randomHex(16))
+    }
+
+    /** Sends a scanned PDF (a file in this app's storage) to a device. */
+    fun sendFile(device: Device, f: File) {
+        send(device, listOf(PickedItem(android.net.Uri.fromFile(f).toString(), f.name, f.length(), f.lastModified())))
     }
 
     /** Writing the clipboard is allowed from the background on Android 10+ (reading isn't). */

@@ -52,7 +52,7 @@ fun main(args: Array<String>) {
                 override fun onOffer(offer: IncomingOffer) {
                     out(mapOf("event" to "offer", "id" to offer.transferId, "sas" to offer.sas, "files" to offer.files.size.toLong(),
                         "bytes" to offer.totalBytes, "have" to offer.alreadyHaveBytes, "from" to offer.peer.name,
-                        "text" to offer.text, "sync" to offer.sync))
+                        "text" to offer.text, "sync" to offer.sync, "chat" to offer.chat, "point" to offer.point))
                     offer.respond(!decline)
                 }
                 override fun onProgress(p: Progress) {
@@ -82,7 +82,7 @@ fun main(args: Array<String>) {
             val control = Control()
             val stopAfter = (arg("--cancel-after") ?: arg("--pause-after"))?.toLong()
             val pause = arg("--pause-after") != null
-            val req = SendRequest(host, port, arg("--id") ?: app.nearbox.core.Crypto.randomHex(16), files, dirs, arg("--expect"), arg("--token"), arg("--text"), arg("--sync"))
+            val req = SendRequest(host, port, arg("--id") ?: app.nearbox.core.Crypto.randomHex(16), files, dirs, arg("--expect"), arg("--token"), arg("--text"), arg("--sync"), flag("--chat"))
             var last = 0L
             val r = Sender(id, local).send(req, object : EngineListener {
                 override fun onConnected(transferId: String, peer: PeerInfo, sas: String) =

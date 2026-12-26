@@ -92,6 +92,12 @@ for dir in rust-to-kotlin kotlin-to-rust; do
   wait
   got=$(field "$W/t.rx" finished "d['report']['text']")
   [ "$got" = "Link: https://example.com/é?x=1" ] || fail "text arrived as '$got'"
+  timeout 120 $RX receive --dir "$W/in-c-$dir" --port 54105 --once --identity "$W/id-crx-$dir" > "$W/c.rx" 2>/dev/null &
+  wait_listen "$W/c.rx"
+  $TX send --to 127.0.0.1:54105 --identity "$W/id-ctx-$dir" --text "On my way" --chat > "$W/c.tx" 2>/dev/null || fail "chat send failed: $(cat "$W/c.tx")"
+  wait
+  [ "$(field "$W/c.rx" offer "d['chat']")" = "True" ] || fail "chat flag lost"
+  [ "$(field "$W/c.rx" finished "d['report']['text']")" = "On my way" ] || fail "chat message lost"
   for round in 1 2; do
     timeout 120 $RX receive --dir "$W/in-s-$dir" --port 54104 --once --identity "$W/id-srx-$dir" > "$W/s.rx" 2>/dev/null &
     wait_listen "$W/s.rx"

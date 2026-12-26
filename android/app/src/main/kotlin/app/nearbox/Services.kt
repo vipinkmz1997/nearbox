@@ -86,6 +86,20 @@ object Notifications {
         runCatching { NotificationManagerCompat.from(ctx).notify(notifId(o.id), n) }
     }
 
+    fun showChat(ctx: Context, from: String, text: String) {
+        if (!canPost(ctx)) return
+        val n = NotificationCompat.Builder(ctx, CH_OFFER)
+            .setSmallIcon(R.drawable.ic_stat_nearbox)
+            .setContentTitle(from)
+            .setContentText(text.take(200))
+            .setStyle(NotificationCompat.BigTextStyle().bigText(text.take(1000)))
+            .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+            .setContentIntent(openApp(ctx))
+            .setAutoCancel(true)
+            .build()
+        runCatching { NotificationManagerCompat.from(ctx).notify(4 + (from.hashCode() and 0xff), n) }
+    }
+
     fun showText(ctx: Context, from: String, text: String, copied: Boolean) {
         if (!canPost(ctx)) return
         val n = NotificationCompat.Builder(ctx, CH_OFFER)
@@ -114,7 +128,8 @@ object Notifications {
     }
 
     fun service(ctx: Context, e: Engine): Notification {
-        val t = e.transfers.value.values.firstOrNull()
+        val t = e.transfers.value.values.firstOrNull { it.kind != "chat" }
+        val room = e.room.value
         val b = NotificationCompat.Builder(ctx, CH_TRANSFER)
             .setSmallIcon(R.drawable.ic_stat_nearbox)
             .setOngoing(true)
@@ -125,6 +140,8 @@ object Notifications {
             b.setContentTitle((if (t.send) "Sending to " else "Receiving from ") + t.peerName)
                 .setContentText(listOf(Format.bytes(t.bytesDone) + " of " + Format.bytes(t.bytesTotal), Format.speed(t.speedBps)).filter { it.isNotEmpty() }.joinToString(" · "))
                 .setProgress(100, pct, t.status != "transferring")
+        } else if (room != null) {
+            b.setContentTitle("Room open: ${room.name}").setContentText("${room.visitorCount} opened it · ${room.downloads.get()} downloads · ${room.active.get()} downloading now")
         } else {
             b.setContentTitle("Ready to receive").setContentText("Nearby devices can send you files for a few minutes")
         }

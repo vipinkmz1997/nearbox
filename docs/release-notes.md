@@ -1,16 +1,18 @@
-Nearbox 0.3.0
+Nearbox 0.4.0
 
 New in this build:
 
-- **Transfers pick up where they stopped**: if the Wi-Fi drops during a transfer, it reconnects by
-  itself and continues from where it stopped, with no new Accept. Each file is checked on arrival.
-- **Send to several devices at once**: pick more than one device and send the same files to all of
-  them, each with its own progress and its own Accept.
-- **Easier to read on Android**: file names in the Recent list (and a few other places) were too
-  dark to read in dark mode.
+- **Share with a room**: open a room from your PC or phone and show its code. Everyone nearby
+  scans it with their phone camera and picks the files they want in the browser, no app needed.
+- **Scan to PC**: take photos of pages with your phone. Nearbox finds the edges, straightens and
+  cleans each page, and sends them to your PC as one PDF.
+- **Offline chat**: quick messages to nearby phones and PCs, with a conversation per device.
+- **Point to send**: pick photos on your phone and aim the camera at the code in Nearbox on your
+  PC. They go straight there.
 
-Also in 0.2.0: share from any app, text and clipboard, trusted devices that just accept, phone to
-phone without Wi-Fi, and folder sync.
+Also in 0.3.0: transfers that resume by themselves and sending to several devices at once.
+Also in 0.2.0: share from any app, text and clipboard, trusted devices, phone to phone without
+Wi-Fi, and folder sync.
 
 Downloads:
 

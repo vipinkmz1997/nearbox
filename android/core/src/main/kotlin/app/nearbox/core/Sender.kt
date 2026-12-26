@@ -57,6 +57,8 @@ class SendRequest(
     val text: String? = null,
     /** Folder sync label; every file path must start with it. */
     val sync: String? = null,
+    /** Send [text] as a chat message. */
+    val chat: Boolean = false,
 )
 
 class Sender(private val identity: Identity, private val local: LocalInfo) {
@@ -127,6 +129,7 @@ class Sender(private val identity: Identity, private val local: LocalInfo) {
                 "files" to req.files.map { mapOf("p" to it.rel, "s" to it.size, "m" to it.mtime) }, "dirs" to req.emptyDirs)
             req.text?.let { offerMsg["text"] = it }
             req.sync?.let { offerMsg["sync"] = it }
+            if (req.chat) offerMsg["chat"] = true
             w.msg(offerMsg)
             // While waiting for approval, a user cancel sends a cancel message.
             control.onCancel {

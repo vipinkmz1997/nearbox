@@ -26,6 +26,17 @@ impl Ui for TauriUi {
     fn set_clipboard(&self, text: &str) -> bool {
         self.0.clipboard().write_text(text.to_string()).is_ok()
     }
+    fn notify_chat(&self, from: &str, _text: &str) {
+        // Flash the taskbar button; the window shows the message and an unread count.
+        if let Some(w) = self.0.get_webview_window("main") {
+            if !w.is_focused().unwrap_or(false) {
+                let _ = w.request_user_attention(Some(UserAttentionType::Informational));
+            }
+        }
+        if let Some(t) = self.0.tray_by_id("main") {
+            let _ = t.set_tooltip(Some(format!("Nearbox: new message from {from}")));
+        }
+    }
 }
 
 /// Paths after `--send` (Explorer's "Send with Nearbox" passes the selected items).
@@ -95,6 +106,64 @@ async fn respond(st: State<'_, AppState>, id: String, accept: bool, remember: bo
 #[tauri::command]
 async fn send_text(st: State<'_, AppState>, peer_id: Option<String>, address: Option<String>, text: String) -> Res<String> {
     st.app.send_text(peer_id, address, text)
+}
+
+#[tauri::command]
+async fn chat_send(st: State<'_, AppState>, peer_id: String, text: String) -> Res<String> {
+    st.app.send_chat(&peer_id, text)
+}
+
+#[tauri::command]
+async fn chat_get(app: AppHandle, st: State<'_, AppState>, peer_id: String) -> Res<Value> {
+    if let Some(t) = app.tray_by_id("main") {
+        let _ = t.set_tooltip(Some("Nearbox"));
+    }
+    Ok(st.app.chat_get(&peer_id))
+}
+
+#[tauri::command]
+async fn chat_retry(st: State<'_, AppState>, peer_id: String, msg_id: String) -> Res<String> {
+    st.app.chat_retry(&peer_id, &msg_id)
+}
+
+#[tauri::command]
+async fn chat_clear(st: State<'_, AppState>, peer_id: String) -> Res<()> {
+    st.app.chat_clear(&peer_id);
+    Ok(())
+}
+
+#[tauri::command]
+async fn room_start(st: State<'_, AppState>, paths: Vec<String>, name: Option<String>) -> Res<()> {
+    st.app.room_start(paths.into_iter().map(PathBuf::from).collect(), name).await
+}
+
+#[tauri::command]
+async fn room_stop(st: State<'_, AppState>) -> Res<()> {
+    st.app.room_stop();
+    Ok(())
+}
+
+/// The open room with a QR code for its page. On the PC's own network the code uses that address,
+/// and a second code lets phones join the network first.
+#[tauri::command]
+async fn room_info(st: State<'_, AppState>, host: Option<String>) -> Res<Value> {
+    let a = &st.app;
+    let mut v = a.room_info();
+    if v.is_null() {
+        return Ok(v);
+    }
+    let hs = st.hotspot.lock().unwrap().as_ref().map(|h| (h.ssid.clone(), h.password.clone()));
+    let first = v["urls"].get(0).and_then(|u| u.as_str()).and_then(|u| u.strip_prefix("http://")).and_then(|u| u.split(':').next()).map(String::from);
+    let ip = host.or_else(|| hs.as_ref().map(|_| hotspot::HOST_IP.to_string())).or(first).unwrap_or_else(|| "127.0.0.1".into());
+    let url = a.room_url(&ip).unwrap_or_default();
+    v["svg"] = json!(a.qr_svg(&url));
+    v["url"] = json!(url);
+    if let Some((s, k)) = hs {
+        let e = |x: &str| x.replace('\\', "\\\\").replace(';', "\\;").replace(',', "\\,").replace(':', "\\:").replace('"', "\\\"");
+        let wifi = format!("WIFI:T:WPA;S:{};P:{};;", e(&s), e(&k));
+        v["wifi"] = json!({ "ssid": s, "password": k, "svg": a.qr_svg(&wifi) });
+    }
+    Ok(v)
 }
 
 #[tauri::command]
@@ -327,6 +396,13 @@ fn main() {
             sync_pause,
             sync_stop,
             sync_now,
+            chat_send,
+            chat_get,
+            chat_retry,
+            chat_clear,
+            room_start,
+            room_stop,
+            room_info,
             open_link
         ])
         .run(tauri::generate_context!())

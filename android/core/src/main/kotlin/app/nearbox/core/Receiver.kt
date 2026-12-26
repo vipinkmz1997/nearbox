@@ -62,7 +62,7 @@ class Receiver(
         }
     }
 
-    private class Pairing(val peer: PeerInfo, val sas: String, val qrVerified: Boolean)
+    private class Pairing(val peer: PeerInfo, val sas: String, val qrVerified: Boolean, val point: Boolean)
 
     private fun pair(sock: SSLSocket, r: FrameReader, w: FrameWriter, peerId: String): Pairing {
         val hello = r.nextMsg(60_000, "hello").m
@@ -76,10 +76,11 @@ class Receiver(
         if (na == null || na.size != 32 || !Crypto.eqHex(Crypto.sha256Hex(na), commit)) throw NearboxException("pairing commitment mismatch")
         val sas = Crypto.sas(peerId, identity.deviceId, nonceA, nonceB) ?: throw NearboxException("bad ids")
         val token = hello.str("token")
-        val qr = token != null && local.qrToken.isNotEmpty() && Crypto.eqHex(token, local.qrToken)
+        val point = token != null && local.pointTokens.any { it.isNotEmpty() && Crypto.eqHex(token, it) }
+        val qr = point || (token != null && local.qrToken.isNotEmpty() && Crypto.eqHex(token, local.qrToken))
         val name = (hello.str("name") ?: "").filter { !it.isISOControl() }.take(64)
         val addr = sock.inetAddress?.hostAddress ?: ""
-        return Pairing(PeerInfo(peerId, name, DevType.parse(hello.str("dev")), addr), sas, qr)
+        return Pairing(PeerInfo(peerId, name, DevType.parse(hello.str("dev")), addr), sas, qr, point)
     }
 
     private fun handle(sock: SSLSocket) {
@@ -115,6 +116,9 @@ class Receiver(
         var valid = (wireFiles.isNotEmpty() || wireDirs.isNotEmpty() || !text.isNullOrEmpty()) &&
             (text == null || text.toByteArray().size <= Protocol.MAX_TEXT) && (rawSync == null || sync != null) && wireFiles.size <= Protocol.MAX_FILES &&
             wireDirs.size <= Protocol.MAX_DIRS && transferId.length == 32 && transferId.all { Character.digit(it, 16) >= 0 }
+        // A chat message is text only.
+        val chat = offer["chat"] == true
+        if (chat && (wireFiles.isNotEmpty() || wireDirs.isNotEmpty() || rawSync != null || text == null || text.toByteArray().size > Protocol.MAX_CHAT)) valid = false
         val files = ArrayList<OfferFile>()
         val dirs = ArrayList<String>()
         if (valid) {
@@ -165,7 +169,7 @@ class Receiver(
 
         // Ask the user, while watching for the sender giving up.
         val answer = CompletableFuture<Boolean>()
-        listener.onOffer(IncomingOffer(transferId, p.peer, p.sas, p.qrVerified, files, dirs.size, total, haveTotal, text, sync) { answer.complete(it) })
+        listener.onOffer(IncomingOffer(transferId, p.peer, p.sas, p.qrVerified, files, dirs.size, total, haveTotal, text, sync, chat, p.point) { answer.complete(it) })
         val deadline = System.currentTimeMillis() + 120_000
         var accepted: Boolean? = null
         while (accepted == null) {

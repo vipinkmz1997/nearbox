@@ -74,6 +74,9 @@ function renderTop() {
   $("saveDirBtn").textContent = S.settings.receive_dir;
   $("saveDirBtn").title = S.settings.receive_dir;
   setHtml($("qr"), S.pair?.svg || "");
+  const unread = (S.chats || []).reduce((a, c) => a + (c.unread || 0), 0);
+  $("chatCount").textContent = unread > 99 ? "99+" : String(unread);
+  $("chatCount").classList.toggle("hidden", !unread);
 }
 
 function renderDevices() {
@@ -93,8 +96,15 @@ function renderDevices() {
         <div class="avatar">${d.dev === "android" ? ICONS.android : ICONS.pc}</div>
         <div class="name">${esc(d.name)}</div>
         <div class="sub">${d.receiving ? '<span class="dot"></span> Ready' : '<span class="dot off"></span> Not receiving'}</div>
+        ${d.room ? `<div class="room-line" title="${esc(d.room.name)}">Room: ${esc(d.room.name)}</div>` : ""}
+        ${d.unread ? `<span class="unread">${d.unread}</span>` : ""}
+        <div class="dev-actions">
+          ${d.receiving ? `<button data-chat="${esc(d.id)}" title="Send a message">Message</button>` : ""}
+          ${d.room ? `<button data-link="${esc(d.room.url)}" title="Open ${esc(d.name)}'s room in your browser">Open room</button>` : ""}
+        </div>
       </div>`).join(""));
     if (changed) el.querySelectorAll(".device").forEach((c) => c.addEventListener("click", (e) => {
+      if (e.target.closest(".dev-actions button")) return;
       const id = c.dataset.id;
       // Ctrl+click or the tick adds or removes a device; a plain click picks just that one.
       if (e.ctrlKey || e.metaKey || e.shiftKey || e.target.closest(".tick")) {
@@ -176,7 +186,7 @@ function patchTransferRow(row, t) {
 }
 
 function renderTransfers() {
-  const list = (S.transfers || []).slice().sort((a, b) => a.id.localeCompare(b.id));
+  const list = (S.transfers || []).filter((t) => t.kind !== "chat").sort((a, b) => a.id.localeCompare(b.id));
   const box = $("transfers");
   const keep = new Set(list.map((t) => "t-" + t.id));
   [...box.children].forEach((el) => { if (!keep.has(el.id)) el.remove(); });
@@ -273,7 +283,9 @@ function render() {
   renderTransfers();
   renderOffer();
   renderSync();
+  renderRoom();
   renderShare();
+  if (!$("chatOverlay").classList.contains("hidden") && !chatPeer) renderChatList();
   if (!$("settingsOverlay").classList.contains("hidden")) renderSettings();
 }
 
@@ -416,6 +428,12 @@ document.addEventListener("click", async (e) => {
     else if (b.dataset.forget) { await invoke("forget", { id: b.dataset.forget }); }
     else if (b.dataset.copy) { const h = (S.history || []).find((x) => x.id === b.dataset.copy); if (h?.text) { await invoke("copy_text", { text: h.text }); toast("Copied"); } }
     else if (b.dataset.link) await invoke("open_link", { url: b.dataset.link });
+    else if (b.dataset.chat) openChat(b.dataset.chat);
+    else if (b.dataset.retry) await invoke("chat_retry", { peerId: chatPeer, msgId: b.dataset.retry });
+    else if (b.dataset.room === "files") { const p = await invoke("pick_files"); if (p.length) await startRoom(p); }
+    else if (b.dataset.room === "folder") { const p = await invoke("pick_folder", { title: "Choose a folder to share with the room" }); if (p) await startRoom([p]); }
+    else if (b.dataset.room === "stop") { await invoke("room_stop"); roomInfo = null; renderRoom(); }
+    else if (b.dataset.room === "copy") { await invoke("copy_text", { text: roomInfo?.url || "" }); toast("Room link copied"); }
     else if (b.dataset.shareTo) await invoke("send_share", { peerId: b.dataset.shareTo });
     else if (b.dataset.sync === "pause") await invoke("sync_pause", { paused: true });
     else if (b.dataset.sync === "resume") await invoke("sync_pause", { paused: false });
@@ -436,11 +454,12 @@ $("statusPill").onclick = () => openSettings();
 $("settingsBtn").onclick = () => openSettings();
 $("addDeviceBtn").onclick = () => openAddDevice();
 $("directBtn").onclick = () => openDirect();
+$("chatBtn").onclick = () => openChat(null);
 document.querySelectorAll(".overlay").forEach((o) => o.addEventListener("mousedown", (e) => {
   if (e.target === o && o.id !== "offerOverlay") o.classList.add("hidden");
 }));
 document.addEventListener("keydown", (e) => {
-  if (e.key === "Escape") ["settingsOverlay", "genericOverlay"].forEach((id) => $(id).classList.add("hidden"));
+  if (e.key === "Escape") ["settingsOverlay", "genericOverlay", "chatOverlay"].forEach((id) => $(id).classList.add("hidden"));
 });
 
 // ---------- settings ----------
@@ -525,6 +544,154 @@ async function openDirect() {
     try { show(await invoke("hotspot_start")); } catch (e) { toast(String(e), 7000); btn.textContent = "Start PC network"; btn.disabled = false; }
   };
 }
+
+// ---------- room broadcast ----------
+
+let roomInfo = null; // last room_info from Rust
+let roomHost = null; // address picked for the room's code
+let roomTimer = null;
+
+function startRoom(paths) {
+  const names = paths.map((p) => p.split(/[\\/]/).pop());
+  $("genericModal").innerHTML = `
+    <h3>Share with a room</h3>
+    <div class="muted">Everyone on this network can open the room and download these. You can stop sharing at any time.</div>
+    <div class="files-box" style="margin-top:12px">${names.slice(0, 5).map((n) => `<div>${esc(n)}</div>`).join("")}${names.length > 5 ? `<div class="muted">and ${names.length - 5} more…</div>` : ""}</div>
+    <div class="field" style="margin-top:14px"><div class="small muted" style="margin-bottom:6px">Room name (people see this)</div>
+      <input class="input" id="roomName" maxlength="60" value="${esc(names.length === 1 ? names[0] : `Files from ${S.me.name}`)}" /></div>
+    <div class="row"><button class="btn" id="roomCancel">Cancel</button><button class="btn primary" id="roomGo">Open room</button></div>`;
+  $("genericOverlay").classList.remove("hidden");
+  $("roomName").select();
+  $("roomCancel").onclick = () => $("genericOverlay").classList.add("hidden");
+  $("roomGo").onclick = async () => {
+    const btn = $("roomGo");
+    btn.disabled = true;
+    try { await invoke("room_start", { paths, name: $("roomName").value }); $("genericOverlay").classList.add("hidden"); await pollRoom(); }
+    catch (e) { toast(String(e)); btn.disabled = false; }
+  };
+}
+
+async function pollRoom() {
+  try { roomInfo = await invoke("room_info", { host: roomHost }); } catch (e) { roomInfo = null; }
+  renderRoom();
+}
+
+function renderRoom() {
+  if (!S) return;
+  const open = !!S.room;
+  if (open && !roomTimer) { roomTimer = setInterval(pollRoom, 3000); if (!roomInfo) pollRoom(); }
+  if (!open && roomTimer) { clearInterval(roomTimer); roomTimer = null; roomInfo = null; }
+  $("roomHint").textContent = open ? "Open: anyone nearby can download" : "";
+  if (!open || !roomInfo) {
+    setHtml($("roomBody"), `<div class="room-empty"><div class="muted">Let everyone nearby pick files from this PC, like a class or a meeting.
+      They scan a code with their phone camera and download in the browser. No app or account needed.</div>
+      <div class="drop-actions" style="margin:0"><button class="btn primary" data-room="files">Share files</button><button class="btn" data-room="folder">Share a folder</button></div></div>`);
+    return;
+  }
+  const r = roomInfo;
+  const hosts = (r.urls || []).map((u) => u.replace(/^http:\/\//, "").split(":")[0]);
+  const chooser = hosts.length > 1 && !r.wifi ? `<select class="select" id="roomHost" title="Which network the code is for">${hosts.map((h) =>
+    `<option value="${esc(h)}" ${r.url.includes("//" + h + ":") ? "selected" : ""}>${esc(h)}</option>`).join("")}</select>` : "";
+  const codes = r.wifi
+    ? `<div class="room-steps"><div class="step"><div class="qr">${r.wifi.svg}</div><div class="small"><b>1.</b> Join Wi-Fi <span class="mono">${esc(r.wifi.ssid)}</span></div></div>
+       <div class="step"><div class="qr">${r.svg}</div><div class="small"><b>2.</b> Open the room</div></div></div>`
+    : `<div class="qr">${r.svg}</div>`;
+  setHtml($("roomBody"), `<div class="room-body">${codes}<div class="room-info">
+      <div class="title">${esc(r.name)}</div>
+      <div class="muted small">${r.files} file${r.files === 1 ? "" : "s"} · ${fmtBytes(r.bytes)} · scan the code with a phone camera</div>
+      <div class="room-url"><span class="mono" title="${esc(r.url)}">${esc(r.url)}</span><button class="btn small" data-room="copy">Copy</button>${chooser}</div>
+      <div class="stats"><div><b>${r.visitors}</b>opened it</div><div><b>${r.downloads}</b>downloads</div><div><b>${r.active}</b>downloading now</div><div><b>${fmtBytes(r.sent)}</b>sent</div></div>
+      <div class="muted small">People need to be on the same Wi-Fi as this PC${r.wifi ? ", or join the network in step 1" : `, or on this PC's own network (“Connect directly”)`}.
+      If the page won't open on a phone, turning off its mobile data for a moment usually helps.</div>
+      <div style="margin-top:12px"><button class="btn" data-room="stop">Stop sharing</button></div>
+    </div></div>`);
+  const sel = $("roomHost");
+  if (sel) sel.onchange = () => { roomHost = sel.value; pollRoom(); };
+}
+
+// ---------- messages ----------
+
+let chatPeer = null; // device whose conversation is open
+let chatData = null;
+
+function openChat(peerId) {
+  chatPeer = peerId;
+  $("chatOverlay").classList.remove("hidden");
+  if (peerId) loadChat(); else renderChatList();
+}
+
+function renderChatList() {
+  const convs = S.chats || [];
+  const nearby = (S.devices || []).filter((d) => d.receiving && !convs.some((c) => c.peer_id === d.id));
+  const row = (id, name, dev, sub, unread) => `<button class="conv" data-chat="${esc(id)}"><div class="avatar">${dev === "android" ? ICONS.android : ICONS.pc}</div>
+    <div class="meta"><div class="strong">${esc(name)}</div><div class="small muted">${esc(sub)}</div></div>${unread ? `<span class="count">${unread}</span>` : ""}</button>`;
+  setHtml($("chatDrawer"), `<div class="chat-head"><h3>Messages</h3><button class="icon-btn" id="chatClose" aria-label="Close">✕</button></div>
+    <div class="chat-list">
+      ${convs.map((c) => row(c.peer_id, c.name, c.dev, (c.last_out ? "You: " : "") + (c.last || ""), c.unread)).join("")}
+      ${nearby.length ? `<div class="small muted" style="margin:14px 10px 6px">Nearby</div>${nearby.map((d) => row(d.id, d.name, d.dev, "Start a conversation", 0)).join("")}` : ""}
+      ${!convs.length && !nearby.length ? `<div class="muted small" style="padding:10px">Send quick messages to phones and PCs nearby, with no internet. Open Nearbox on the other device first.</div>` : ""}
+    </div>`);
+  $("chatClose").onclick = () => $("chatOverlay").classList.add("hidden");
+}
+
+async function loadChat() {
+  if (!chatPeer) return;
+  try { chatData = await invoke("chat_get", { peerId: chatPeer }); } catch (e) { toast(String(e)); return; }
+  renderChat();
+}
+
+function renderChat() {
+  const c = chatData;
+  if (!c) return;
+  const dev = (S.devices || []).find((d) => d.id === c.peer_id);
+  const online = !!dev?.receiving;
+  const day = (ms) => new Date(ms).toLocaleDateString(undefined, { weekday: "short", day: "numeric", month: "short" });
+  const time = (ms) => new Date(ms).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
+  let last = "";
+  const parts = (c.msgs || []).map((m) => {
+    let h = "";
+    if (day(m.time_ms) !== last) { last = day(m.time_ms); h += `<div class="day">${esc(last)}</div>`; }
+    h += `<div class="bubble ${m.out ? "out" : "in"}">${esc(m.text)}</div>`;
+    const st = !m.out ? time(m.time_ms)
+      : m.status === "sent" ? time(m.time_ms)
+      : m.status === "waiting" ? (m.code ? `Waiting for ${esc(c.name)} to accept · code <b>${esc(code(m.code))}</b>` : `Waiting for ${esc(c.name)}…`)
+      : m.status === "sending" ? "Sending…"
+      : m.status === "declined" ? `${esc(c.name)} declined · <button data-retry="${esc(m.id)}">Try again</button>`
+      : `Not delivered · <button data-retry="${esc(m.id)}">Try again</button>`;
+    const warn = m.out && (m.status === "failed" || m.status === "declined");
+    h += `<div class="msg-meta ${m.out ? "out" : ""} ${warn ? "warn" : ""}">${st}</div>`;
+    return h;
+  }).join("");
+  const drawer = $("chatDrawer");
+  const draft = $("chatInput")?.value || "";
+  drawer.innerHTML = `<div class="chat-head"><button class="icon-btn" id="chatBack" aria-label="All messages">‹</button>
+      <h3>${esc(c.name || dev?.name || "Device")}</h3><span class="small muted">${online ? '<span class="dot"></span> Nearby' : "Not nearby"}</span></div>
+    <div class="msgs" id="msgs">${parts || `<div class="muted small" style="margin:auto;text-align:center">No messages yet. Messages go straight to ${esc(c.name || "the device")} over your local network.</div>`}</div>
+    <div class="composer"><textarea id="chatInput" placeholder="${online ? "Message" : "This device isn't nearby right now"}" ${online ? "" : "disabled"} maxlength="4000"></textarea>
+      <button class="btn primary" id="chatSend" ${online ? "" : "disabled"}>Send</button></div>`;
+  const input = $("chatInput");
+  input.value = draft;
+  const box = $("msgs");
+  box.scrollTop = box.scrollHeight;
+  const send = async () => {
+    const text = input.value.trim();
+    if (!text) return;
+    input.value = "";
+    try { await invoke("chat_send", { peerId: c.peer_id, text }); } catch (e) { toast(String(e)); input.value = text; }
+  };
+  $("chatSend").onclick = send;
+  input.onkeydown = (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(); } };
+  $("chatBack").onclick = () => { chatPeer = null; chatData = null; renderChatList(); };
+  if (online) input.focus();
+}
+
+listen("nb-chat", (e) => {
+  const p = e.payload || {};
+  const open = !$("chatOverlay").classList.contains("hidden");
+  if (open && chatPeer === p.peer_id) loadChat();
+  else if (p.incoming) toast(`${p.name}: ${p.text}`, 6000);
+});
+listen("nb-point", (e) => { if (S) { S.pair = e.payload; setHtml($("qr"), S.pair.svg || ""); } });
 
 // ---------- drag and drop (Tauri gives real file paths) ----------
 

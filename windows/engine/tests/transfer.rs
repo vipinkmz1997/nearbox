@@ -47,6 +47,7 @@ async fn start_rx_in(dir: &Path, policy: Policy) -> Rx {
         dev: DevType::Pc,
         receive_dir: dir.to_path_buf(),
         qr_token: "00112233445566778899aabbccddeeff".into(),
+        ..Default::default()
     }));
     let (tx, mut ev) = mpsc::unbounded_channel();
     let controls = Controls::default();
@@ -88,7 +89,7 @@ struct Tx {
 fn tx() -> Tx {
     Tx {
         id: Identity::generate().unwrap(),
-        local: LocalInfo { name: "Test Phone".into(), dev: DevType::Android, receive_dir: PathBuf::new(), qr_token: String::new() },
+        local: LocalInfo { name: "Test Phone".into(), dev: DevType::Android, receive_dir: PathBuf::new(), qr_token: String::new(), ..Default::default() },
     }
 }
 
@@ -103,6 +104,7 @@ async fn send_paths(t: &Tx, addr: SocketAddr, paths: &[PathBuf], tid: Option<Str
         empty_dirs: sel.empty_dirs,
         text: None,
         sync: None,
+        chat: false,
     };
     let (etx, mut erx) = mpsc::unbounded_channel();
     // A hung transfer must fail the test with a clear message, not stall CI.
@@ -381,7 +383,7 @@ async fn malicious_paths_are_rejected() {
         write_msg(&mut wr, &Msg::Hello { v: 1, name: "evil".into(), dev: "pc".into(), commit: Some(crypto::sha256_hex(&na)), nonce: None, token: None }).await.unwrap();
         let _ = read_msg(&mut rd, 5, "hello").await.unwrap();
         write_msg(&mut wr, &Msg::Reveal { nonce: hex::encode(na) }).await.unwrap();
-        write_msg(&mut wr, &Msg::Offer { id: "0".repeat(32), files: vec![WireFile { p: evil.into(), s: 4, m: 0 }], dirs: vec![], text: None, sync: None }).await.unwrap();
+        write_msg(&mut wr, &Msg::Offer { id: "0".repeat(32), files: vec![WireFile { p: evil.into(), s: 4, m: 0 }], dirs: vec![], text: None, sync: None, chat: false }).await.unwrap();
         match read_msg(&mut rd, 5, "answer").await.unwrap() {
             Msg::Decline { reason } => assert_eq!(reason, "invalid", "{evil}"),
             m => panic!("{evil}: expected decline, got {}", m.name()),
@@ -447,6 +449,7 @@ async fn send_extra(t: &Tx, addr: SocketAddr, files: Vec<items::SendItem>, text:
         empty_dirs: vec![],
         text,
         sync,
+        chat: false,
     };
     tokio::time::timeout(Duration::from_secs(150), sender::send(&t.id, &t.local, req, None, Control::new()))
         .await
@@ -602,4 +605,118 @@ async fn reconnect_takes_over_a_stale_session() {
     assert_eq!(r.transfer_id, tid);
     assert_eq!(hash_file(&src.path().join("movie.mkv")), hash_file(&rx.dir.join("movie.mkv")));
     assert!(tokio::time::timeout(Duration::from_secs(2), rx.reports.recv()).await.is_err(), "the stale session must not report");
+}
+
+/// 0.4.0: chat messages are text only, and a sender that shows a current "point to send" token
+/// is flagged as such (the app accepts it without asking).
+#[tokio::test]
+async fn chat_and_point_flags() {
+    let tmp = tempfile::tempdir().unwrap();
+    let id = Arc::new(Identity::generate().unwrap());
+    let point = "aabbccddeeff00112233445566778899".to_string();
+    let local = Arc::new(RwLock::new(LocalInfo {
+        name: "Test PC".into(),
+        receive_dir: tmp.path().to_path_buf(),
+        qr_token: "00112233445566778899aabbccddeeff".into(),
+        point_tokens: vec![point.clone()],
+        ..Default::default()
+    }));
+    let (etx, mut ev) = mpsc::unbounded_channel();
+    let r = receiver::start(id.clone(), local, etx, Controls::default(), 0).await.unwrap();
+    let flags = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let f2 = flags.clone();
+    tokio::spawn(async move {
+        while let Some(e) = ev.recv().await {
+            if let Event::Offer(o) = e {
+                f2.lock().unwrap().push((o.chat, o.point, o.qr_verified, o.text.clone()));
+                let _ = o.responder.send(Decision::Accept);
+            }
+        }
+    });
+    let addr: SocketAddr = format!("127.0.0.1:{}", r.port).parse().unwrap();
+    let t = tx();
+    let mk = |text: Option<&str>, files: Vec<items::SendItem>, chat: bool, token: Option<String>| sender::SendRequest {
+        addr,
+        expected_id: Some(id.device_id.clone()),
+        qr_token: token,
+        transfer_id: sender::new_transfer_id(),
+        files,
+        empty_dirs: vec![],
+        text: text.map(|s| s.to_string()),
+        sync: None,
+        chat,
+    };
+    let rep = sender::send(&t.id, &t.local, mk(Some("hi there"), vec![], true, None), None, Control::new()).await;
+    assert!(matches!(rep.outcome, Outcome::Completed), "{:?}", rep.outcome);
+    // A chat message can't carry files.
+    let p = tmp.path().join("a.txt");
+    std::fs::write(&p, b"abcd").unwrap();
+    let sel = items::collect(&[p]).unwrap();
+    let rep = sender::send(&t.id, &t.local, mk(Some("x"), sel.files.clone(), true, None), None, Control::new()).await;
+    assert!(matches!(rep.outcome, Outcome::Declined(ref r) if r == "invalid"), "{:?}", rep.outcome);
+    // Point token: flagged and verified. A wrong token is neither.
+    let rep = sender::send(&t.id, &t.local, mk(None, sel.files.clone(), false, Some(point)), None, Control::new()).await;
+    assert!(matches!(rep.outcome, Outcome::Completed), "{:?}", rep.outcome);
+    let rep = sender::send(&t.id, &t.local, mk(None, sel.files, false, Some("ff".repeat(16))), None, Control::new()).await;
+    assert!(matches!(rep.outcome, Outcome::Completed), "{:?}", rep.outcome);
+    let f = flags.lock().unwrap().clone();
+    assert_eq!(f.len(), 3);
+    assert_eq!(f[0], (true, false, false, Some("hi there".into())));
+    assert_eq!((f[1].0, f[1].1, f[1].2), (false, true, true));
+    assert_eq!((f[2].0, f[2].1, f[2].2), (false, false, false));
+}
+
+async fn http_get(port: u16, path: &str, extra: &str) -> (String, Vec<u8>) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let mut s = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+    s.write_all(format!("GET {path} HTTP/1.1\r\nHost: x\r\n{extra}\r\n").as_bytes()).await.unwrap();
+    let mut buf = Vec::new();
+    s.read_to_end(&mut buf).await.unwrap();
+    let end = buf.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
+    (String::from_utf8_lossy(&buf[..end]).into_owned(), buf[end + 4..].to_vec())
+}
+
+/// 0.4.0: room broadcast serves only its own files, by number, under its token, with ranges.
+#[tokio::test]
+async fn room_serves_files_with_ranges() {
+    use nearbox_engine::room;
+    let tmp = tempfile::tempdir().unwrap();
+    let p = tmp.path().join("notes week 1.pdf");
+    let data: Vec<u8> = (0..300_000u32).map(|i| (i % 251) as u8).collect();
+    std::fs::write(&p, &data).unwrap();
+    let files = vec![room::RoomFile { rel: "Physics/notes week 1.pdf".into(), path: p, size: data.len() as u64, mtime_ms: 0 }];
+    let r = room::start("Physics".into(), files, 0).await.unwrap();
+    let base = format!("/r/{}/", r.token);
+
+    let (h, body) = http_get(r.port, &base, "").await;
+    assert!(h.starts_with("HTTP/1.1 200"), "{h}");
+    assert!(String::from_utf8_lossy(&body).contains("Nearbox room"));
+    let (h, body) = http_get(r.port, &format!("{base}list"), "").await;
+    assert!(h.starts_with("HTTP/1.1 200"));
+    let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(v["name"], "Physics");
+    assert_eq!(v["files"][0]["p"], "Physics/notes week 1.pdf");
+    assert_eq!(v["files"][0]["s"], 300_000);
+
+    let (h, body) = http_get(r.port, &format!("{base}f/0/x"), "").await;
+    assert!(h.starts_with("HTTP/1.1 200"), "{h}");
+    assert!(h.contains("filename*=UTF-8''notes%20week%201.pdf"), "{h}");
+    assert_eq!(body, data);
+    let etag = h.lines().find_map(|l| l.strip_prefix("ETag: ")).unwrap().to_string();
+
+    let (h, body) = http_get(r.port, &format!("{base}f/0/x"), &format!("Range: bytes=1000-\r\nIf-Range: {etag}\r\n")).await;
+    assert!(h.starts_with("HTTP/1.1 206"), "{h}");
+    assert!(h.contains("Content-Range: bytes 1000-299999/300000"));
+    assert_eq!(body, &data[1000..]);
+    // A changed file (other validator) is sent whole.
+    let (h, _) = http_get(r.port, &format!("{base}f/0/x"), "Range: bytes=1000-\r\nIf-Range: \"other\"\r\n").await;
+    assert!(h.starts_with("HTTP/1.1 200"), "{h}");
+
+    // Wrong token, other paths and other files are refused.
+    for bad in [format!("/r/{}/list", "0".repeat(32)), format!("{base}f/1/x"), format!("{base}f/../x"), "/".to_string(), format!("{base}../etc")] {
+        let (h, _) = http_get(r.port, &bad, "").await;
+        assert!(h.starts_with("HTTP/1.1 404"), "{bad}: {h}");
+    }
+    assert_eq!(r.stats.downloads.load(std::sync::atomic::Ordering::Relaxed), 3);
+    assert_eq!(r.stats.visitor_count(), 1);
 }
