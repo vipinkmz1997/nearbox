@@ -17,6 +17,9 @@ android {
         targetSdk = 35
         versionCode = (System.getenv("NEARBOX_VERSION_CODE") ?: "1").toInt()
         versionName = System.getenv("NEARBOX_VERSION_NAME") ?: "0.5.2"
+        // MediaPipe's hand tracker is large per processor type; 32-bit Intel phones practically don't exist,
+        // and x86_64 stays only so the emulator tests run (MediaPipe has no x86_64 build: gestures are off there).
+        ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64") }
         // Shown in Settings next to the version.
         buildConfigField("long", "BUILD_TIME", "${System.currentTimeMillis()}L")
     }
