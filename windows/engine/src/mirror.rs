@@ -341,7 +341,7 @@ impl MirrorSender {
         }
         write_msg(
             &mut wr,
-            &Msg::Offer { id: transfer_id.into(), files: vec![], dirs: vec![], text: None, sync: None, chat: false, mirror: Some(offer) },
+            &Msg::Offer { id: transfer_id.into(), files: vec![], dirs: vec![], text: None, sync: None, chat: false, mirror: Some(offer), gesture: None },
         )
         .await?;
         let answer = tokio::select! {

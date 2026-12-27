@@ -8,7 +8,7 @@ import java.net.MulticastSocket
 import java.net.NetworkInterface
 import java.util.concurrent.ConcurrentHashMap
 
-data class Peer(val id: String, val name: String, val dev: DevType, val ip: String, val port: Int, val room: RoomAd? = null)
+data class Peer(val id: String, val name: String, val dev: DevType, val ip: String, val port: Int, val room: RoomAd? = null, val gesture: Boolean = false)
 
 /**
  * UDP discovery (protocol section 3). On Android the app must hold a
@@ -80,6 +80,7 @@ class Discovery(
         val m = linkedMapOf<String, Any?>("nb" to 1L, "t" to "announce", "id" to myId, "name" to local.name, "dev" to local.dev.wire,
             "port" to port().toLong(), "q" to q)
         local.room?.let { r -> m["room"] = mapOf("n" to r.name.take(40), "p" to r.port.toLong(), "t" to r.token, "c" to r.count) }
+        if (local.gesture) m["g"] = true
         return Json.write(m).toByteArray(Charsets.UTF_8)
     }
 
@@ -124,7 +125,7 @@ class Discovery(
                 if (p in 1..65535 && t.length == 32 && t.all { Character.digit(it, 16) >= 0 })
                     RoomAd((r.str("n") ?: "").filter { !it.isISOControl() }.take(60), p, t, r.long("c") ?: 0L) else null
             }
-            val peer = Peer(id, name, DevType.parse(m.str("dev")), from.hostAddress, (m.long("port") ?: 0L).toInt(), room)
+            val peer = Peer(id, name, DevType.parse(m.str("dev")), from.hostAddress, (m.long("port") ?: 0L).toInt(), room, m["g"] == true)
             peers[id] = peer to System.currentTimeMillis()
             publish()
         }

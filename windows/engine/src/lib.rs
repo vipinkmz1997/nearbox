@@ -73,6 +73,8 @@ pub struct LocalInfo {
     pub qr_token: String,
     /// Room this device is broadcasting, announced in discovery.
     pub room: Option<discovery::RoomAd>,
+    /// Accepts gesture sharing (announced as `"g":true`).
+    pub gesture: bool,
 }
 
 pub type Shared<T> = Arc<RwLock<T>>;
@@ -116,6 +118,9 @@ pub struct IncomingOffer {
     pub chat: bool,
     /// Screen mirroring: the other device wants to show its screen here.
     pub mirror: Option<messages::MirrorOffer>,
+    /// Gesture sharing: the grab id. Accepting only starts the hidden early copy; nothing is saved
+    /// until the sender releases the file to this device.
+    pub gesture: Option<String>,
     pub responder: oneshot::Sender<Decision>,
 }
 
@@ -201,6 +206,9 @@ pub enum Event {
     MirrorEnded { transfer_id: String, peer: PeerInfo, reason: String, elapsed_ms: u64 },
     /// Receiver side: the viewer page asked its window to go full screen or close.
     MirrorWindow { transfer_id: String, action: String },
+    /// Sender side, gesture sharing: the receiver claimed the held file (open palm or Catch).
+    /// Answer with `Controls::release` for the winner and cancel the others.
+    GestureClaim { transfer_id: String },
 }
 
 pub type EventTx = tokio::sync::mpsc::UnboundedSender<Event>;
@@ -214,6 +222,12 @@ pub struct Control {
     pub superseded: Arc<std::sync::atomic::AtomicBool>,
     /// Device on the other end (empty when unknown), so only that device can take a transfer over.
     pub peer: Arc<str>,
+    /// Gesture sharing: the sender released the held file to this receiver.
+    pub released: Arc<std::sync::atomic::AtomicBool>,
+    /// Gesture sharing: this receiver's user wants the held file (palm or Catch).
+    pub claimed: Arc<std::sync::atomic::AtomicBool>,
+    /// Wakes a running session when `released` or `claimed` was set.
+    pub poke: Arc<tokio::sync::Notify>,
 }
 
 impl Control {
@@ -226,7 +240,26 @@ impl Control {
             pause: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             superseded: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             peer: Arc::from(peer),
+            released: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            claimed: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            poke: Arc::new(tokio::sync::Notify::new()),
         }
+    }
+    /// Sender side: give the held file to this receiver.
+    pub fn release(&self) {
+        self.released.store(true, std::sync::atomic::Ordering::SeqCst);
+        self.poke.notify_one();
+    }
+    pub fn is_released(&self) -> bool {
+        self.released.load(std::sync::atomic::Ordering::SeqCst)
+    }
+    /// Receiver side: tell the sender we want the held file.
+    pub fn claim(&self) {
+        self.claimed.store(true, std::sync::atomic::Ordering::SeqCst);
+        self.poke.notify_one();
+    }
+    pub fn is_claimed(&self) -> bool {
+        self.claimed.load(std::sync::atomic::Ordering::SeqCst)
     }
     pub fn is_superseded(&self) -> bool {
         self.superseded.load(std::sync::atomic::Ordering::SeqCst)
@@ -299,6 +332,29 @@ impl Controls {
             }
             None => false,
         }
+    }
+    /// Gesture sharing, sender side: release the held file to this transfer's receiver.
+    pub fn release(&self, id: &str) -> bool {
+        match self.0.lock().unwrap().get(id) {
+            Some(c) => {
+                c.release();
+                true
+            }
+            None => false,
+        }
+    }
+    /// Gesture sharing, receiver side: claim the held file of this transfer.
+    pub fn claim(&self, id: &str) -> bool {
+        match self.0.lock().unwrap().get(id) {
+            Some(c) => {
+                c.claim();
+                true
+            }
+            None => false,
+        }
+    }
+    pub fn get(&self, id: &str) -> Option<Control> {
+        self.0.lock().unwrap().get(id).cloned()
     }
     pub fn active(&self) -> usize {
         self.0.lock().unwrap().len()

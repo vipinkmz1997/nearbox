@@ -105,6 +105,7 @@ async fn send_paths(t: &Tx, addr: SocketAddr, paths: &[PathBuf], tid: Option<Str
         text: None,
         sync: None,
         chat: false,
+        gesture: None,
     };
     let (etx, mut erx) = mpsc::unbounded_channel();
     // A hung transfer must fail the test with a clear message, not stall CI.
@@ -383,7 +384,7 @@ async fn malicious_paths_are_rejected() {
         write_msg(&mut wr, &Msg::Hello { v: 1, name: "evil".into(), dev: "pc".into(), commit: Some(crypto::sha256_hex(&na)), nonce: None, token: None }).await.unwrap();
         let _ = read_msg(&mut rd, 5, "hello").await.unwrap();
         write_msg(&mut wr, &Msg::Reveal { nonce: hex::encode(na) }).await.unwrap();
-        write_msg(&mut wr, &Msg::Offer { id: "0".repeat(32), files: vec![WireFile { p: evil.into(), s: 4, m: 0 }], dirs: vec![], text: None, sync: None, chat: false, mirror: None }).await.unwrap();
+        write_msg(&mut wr, &Msg::Offer { id: "0".repeat(32), files: vec![WireFile { p: evil.into(), s: 4, m: 0 }], dirs: vec![], text: None, sync: None, chat: false, mirror: None, gesture: None }).await.unwrap();
         match read_msg(&mut rd, 5, "answer").await.unwrap() {
             Msg::Decline { reason } => assert_eq!(reason, "invalid", "{evil}"),
             m => panic!("{evil}: expected decline, got {}", m.name()),
@@ -450,6 +451,7 @@ async fn send_extra(t: &Tx, addr: SocketAddr, files: Vec<items::SendItem>, text:
         text,
         sync,
         chat: false,
+        gesture: None,
     };
     tokio::time::timeout(Duration::from_secs(150), sender::send(&t.id, &t.local, req, None, Control::new()))
         .await
@@ -642,6 +644,7 @@ async fn chat_messages_are_text_only() {
         text: text.map(|s| s.to_string()),
         sync: None,
         chat,
+        gesture: None,
     };
     let rep = sender::send(&t.id, &t.local, mk(Some("hi there"), vec![], true, None), None, Control::new()).await;
     assert!(matches!(rep.outcome, Outcome::Completed), "{:?}", rep.outcome);
@@ -874,4 +877,117 @@ fn annexb_splits_into_pictures() {
     assert!(aus[0].0 && !aus[0].1);
     assert!(!aus[1].0 && aus[1].1 && aus[1].2.len() == 11 + 7 + 6);
     assert!(!aus[2].0 && !aus[2].1);
+}
+
+/// Gesture sharing: the copy stays hidden until the sender releases it; a cancelled grab leaves nothing.
+#[tokio::test]
+async fn gesture_hold_claim_release_and_cancel() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().join("inbox");
+    let id = Arc::new(Identity::generate().unwrap());
+    let local = Arc::new(RwLock::new(LocalInfo { name: "PC".into(), dev: DevType::Pc, receive_dir: dir.clone(), gesture: true, ..Default::default() }));
+    let (etx, mut ev) = mpsc::unbounded_channel();
+    let controls = Controls::default();
+    let r = receiver::start(id.clone(), local, etx, controls.clone(), 0).await.unwrap();
+    // Receiver: accept gesture offers; claim the one whose grab id ends in "c1" after a moment.
+    let (rep_tx, mut reports) = mpsc::unbounded_channel::<TransferReport>();
+    let (c2, seen) = (controls.clone(), Arc::new(std::sync::Mutex::new(Vec::<String>::new())));
+    let seen2 = seen.clone();
+    tokio::spawn(async move {
+        while let Some(e) = ev.recv().await {
+            match e {
+                Event::Offer(o) => {
+                    seen2.lock().unwrap().push(o.gesture.clone().unwrap_or_default());
+                    let claim = o.gesture.as_deref().is_some_and(|g| g.ends_with("c1"));
+                    let tid = o.transfer_id.clone();
+                    let _ = o.responder.send(Decision::Accept);
+                    if claim {
+                        let c = c2.clone();
+                        tokio::spawn(async move {
+                            tokio::time::sleep(Duration::from_millis(600)).await;
+                            assert!(c.claim(&tid));
+                        });
+                    }
+                }
+                Event::Finished(rep) => {
+                    let _ = rep_tx.send(rep);
+                }
+                _ => {}
+            }
+        }
+    });
+    let addr: SocketAddr = format!("127.0.0.1:{}", r.port).parse().unwrap();
+    let src = tmp.path().join("src");
+    write_random(&src.join("photo.jpg"), 3 << 20, 7);
+    let visible = |d: &Path| -> Vec<String> {
+        std::fs::read_dir(d).map(|it| it.flatten().map(|e| e.file_name().to_string_lossy().to_string()).filter(|n| !n.starts_with('.')).collect()).unwrap_or_default()
+    };
+    let t = tx();
+    let send = |grab: &str, control: Control| {
+        let sel = items::collect(&[src.join("photo.jpg")]).unwrap();
+        let req = sender::SendRequest {
+            addr,
+            expected_id: Some(id.device_id.clone()),
+            qr_token: None,
+            transfer_id: sender::new_transfer_id(),
+            files: sel.files,
+            empty_dirs: vec![],
+            text: None,
+            sync: None,
+            chat: false,
+            gesture: Some(grab.to_string()),
+        };
+        let (etx, mut erx) = mpsc::unbounded_channel();
+        let l = t.local.clone();
+        let c = control.clone();
+        // Like the app: the first claim wins and gets the file.
+        tokio::spawn(async move {
+            while let Some(e) = erx.recv().await {
+                if let Event::GestureClaim { .. } = e {
+                    c.release();
+                }
+            }
+        });
+        let idn = Identity::load_or_create(&tmp.path().join("sender-id")).unwrap();
+        async move { sender::send(&idn, &l, req, Some(etx), control).await }
+    };
+
+    // 1. Held until the receiver claims it, then saved.
+    let control = Control::new();
+    let fut = send("0123456789abc0c1", control.clone());
+    let h = tokio::spawn(fut);
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    assert!(visible(&dir).is_empty(), "held file must stay hidden: {:?}", visible(&dir));
+    let rep = tokio::time::timeout(Duration::from_secs(30), h).await.unwrap().unwrap();
+    assert!(matches!(rep.outcome, Outcome::Completed), "{:?}", rep.outcome);
+    let rrep = tokio::time::timeout(Duration::from_secs(10), reports.recv()).await.unwrap().unwrap();
+    assert!(matches!(rrep.outcome, Outcome::Completed), "{:?}", rrep.outcome);
+    assert_eq!(visible(&dir), vec!["photo.jpg".to_string()]);
+    assert_eq!(std::fs::read(dir.join("photo.jpg")).unwrap(), std::fs::read(src.join("photo.jpg")).unwrap());
+
+    // 2. Nobody claims and the grab is let go: nothing is saved and the hidden copy is deleted.
+    let control = Control::new();
+    let h = tokio::spawn(send("0123456789abc0c2", control.clone()));
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    control.cancel(false);
+    let rep = tokio::time::timeout(Duration::from_secs(30), h).await.unwrap().unwrap();
+    assert!(matches!(rep.outcome, Outcome::Cancelled), "{:?}", rep.outcome);
+    let rrep = tokio::time::timeout(Duration::from_secs(10), reports.recv()).await.unwrap().unwrap();
+    assert!(matches!(rrep.outcome, Outcome::Cancelled), "{:?}", rrep.outcome);
+    assert_eq!(visible(&dir), vec!["photo.jpg".to_string()]);
+    let parts = dir.join(".nearbox-parts");
+    let left: usize = std::fs::read_dir(&parts).map(|it| it.count()).unwrap_or(0);
+    assert_eq!(left, 0, "staging must be empty after a cancelled grab");
+
+    // 3. The sender swipes to this device (release without a claim), even before the data is done.
+    let control = Control::new();
+    control.release();
+    let rep = tokio::time::timeout(Duration::from_secs(30), tokio::spawn(send("0123456789abc0c3", control))).await.unwrap().unwrap();
+    assert!(matches!(rep.outcome, Outcome::Completed), "{:?}", rep.outcome);
+    let rrep = tokio::time::timeout(Duration::from_secs(10), reports.recv()).await.unwrap().unwrap();
+    assert!(matches!(rrep.outcome, Outcome::Completed), "{:?}", rrep.outcome);
+    let mut v = visible(&dir);
+    v.sort();
+    assert_eq!(v, vec!["photo (1).jpg".to_string(), "photo.jpg".to_string()]);
+    assert_eq!(seen.lock().unwrap().len(), 3);
 }

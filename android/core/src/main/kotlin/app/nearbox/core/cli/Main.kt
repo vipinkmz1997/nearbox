@@ -52,8 +52,12 @@ fun main(args: Array<String>) {
                 override fun onOffer(offer: IncomingOffer) {
                     out(mapOf("event" to "offer", "id" to offer.transferId, "sas" to offer.sas, "files" to offer.files.size.toLong(),
                         "bytes" to offer.totalBytes, "have" to offer.alreadyHaveBytes, "from" to offer.peer.name,
-                        "text" to offer.text, "sync" to offer.sync, "chat" to offer.chat))
+                        "text" to offer.text, "sync" to offer.sync, "chat" to offer.chat, "gesture" to offer.gesture))
                     offer.respond(!decline)
+                    // Gesture sharing: catch the held file after a moment, like an open palm.
+                    val claimAfter = arg("--claim-after")?.toLong()
+                    if (offer.gesture != null && claimAfter != null && !decline)
+                        Thread { Thread.sleep(claimAfter); controls.claim(offer.transferId) }.apply { isDaemon = true }.start()
                 }
                 override fun onProgress(p: Progress) {
                     if (stopAfter != null && p.bytesDone >= stopAfter) controls.cancel(p.transferId, pause)
@@ -82,12 +86,13 @@ fun main(args: Array<String>) {
             val control = Control()
             val stopAfter = (arg("--cancel-after") ?: arg("--pause-after"))?.toLong()
             val pause = arg("--pause-after") != null
-            val req = SendRequest(host, port, arg("--id") ?: app.nearbox.core.Crypto.randomHex(16), files, dirs, arg("--expect"), arg("--token"), arg("--text"), arg("--sync"), flag("--chat"))
+            val req = SendRequest(host, port, arg("--id") ?: app.nearbox.core.Crypto.randomHex(16), files, dirs, arg("--expect"), arg("--token"), arg("--text"), arg("--sync"), flag("--chat"), arg("--gesture"))
             var last = 0L
             val r = Sender(id, local).send(req, object : EngineListener {
                 override fun onConnected(transferId: String, peer: PeerInfo, sas: String) =
                     out(mapOf("event" to "connected", "sas" to sas, "peer" to peer.name, "peer_id" to peer.id))
                 override fun onAccepted(transferId: String) = out(mapOf("event" to "accepted"))
+                override fun onGestureClaim(transferId: String) { out(mapOf("event" to "claimed")); control.release() }
                 override fun onProgress(p: Progress) {
                     if (stopAfter != null && p.bytesDone >= stopAfter) control.cancel(pause)
                     val now = System.currentTimeMillis()

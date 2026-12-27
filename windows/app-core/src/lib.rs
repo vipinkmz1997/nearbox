@@ -131,6 +131,16 @@ pub struct Settings {
     pub trusted: Vec<TrustedDevice>,
     #[serde(default)]
     pub sync: Option<SyncConfig>,
+    /// Gesture sharing: trusted devices may hand files over with a grab and swipe.
+    #[serde(default = "yes")]
+    pub gesture: bool,
+    /// Gesture sharing: catch a held file by showing an open palm to the webcam.
+    #[serde(default)]
+    pub gesture_webcam: bool,
+}
+
+fn yes() -> bool {
+    true
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -285,6 +295,8 @@ struct Inner {
     chat_sends: HashMap<String, (String, String)>,
     /// Phones mirroring their screen here, by transfer id.
     mirrors: HashMap<String, Value>,
+    /// Gesture sharing: files a trusted device is holding for us (copied early, still hidden).
+    held: HashMap<String, Value>,
 }
 
 pub struct App {
@@ -357,6 +369,8 @@ impl App {
             theme: "system".into(),
             trusted: vec![],
             sync: None,
+            gesture: true,
+            gesture_webcam: false,
         });
         let sync_sent: HashSet<String> = read_json(&opts.data_dir.join("sync-state.json")).unwrap_or_default();
         let history: Vec<HistoryItem> = read_json(&opts.data_dir.join("history.json")).unwrap_or_default();
@@ -368,6 +382,7 @@ impl App {
             dev: DevType::Pc,
             receive_dir: settings.receive_dir.clone(),
             qr_token: nearbox_engine::crypto::random_hex(16),
+            gesture: settings.gesture,
             ..Default::default()
         }));
         let chats: HashMap<String, Conversation> = read_json(&opts.data_dir.join("chats.json")).unwrap_or_default();
@@ -397,6 +412,7 @@ impl App {
                 chats,
                 chat_sends: HashMap::new(),
                 mirrors: HashMap::new(),
+                held: HashMap::new(),
             }),
             data_dir: opts.data_dir,
             ui,
@@ -491,6 +507,7 @@ impl App {
             "history": inner.history,
             "chats": self.chat_list(&inner),
             "mirrors": inner.mirrors.values().collect::<Vec<_>>(),
+            "held": inner.held.values().collect::<Vec<_>>(),
             "room": self.room.lock().unwrap().as_ref().map(|r| json!({ "name": r.name, "files": r.files, "bytes": r.bytes })),
             "share": inner.share.iter().map(|p| p.to_string_lossy().into_owned()).collect::<Vec<_>>(),
             "sync": inner.settings.sync.as_ref().map(|c| json!({
@@ -530,6 +547,12 @@ impl App {
                     s.receive_mode = m;
                 }
             }
+            if let Some(g) = patch.get("gesture").and_then(|v| v.as_bool()) {
+                s.gesture = g;
+            }
+            if let Some(g) = patch.get("gesture_webcam").and_then(|v| v.as_bool()) {
+                s.gesture_webcam = g;
+            }
             if let Some(t) = patch.get("theme").and_then(|v| v.as_str()) {
                 if ["system", "light", "dark"].contains(&t) {
                     s.theme = t.into();
@@ -538,6 +561,7 @@ impl App {
             let mut l = self.local.write().unwrap();
             l.name = s.name.clone();
             l.receive_dir = s.receive_dir.clone();
+            l.gesture = s.gesture;
             let s = s.clone();
             drop(l);
             drop(inner);
@@ -680,6 +704,7 @@ impl App {
             text,
             sync,
             chat,
+            gesture: None,
         };
         let app = self.clone();
         tokio::spawn(async move {
@@ -725,6 +750,29 @@ impl App {
     }
 
     /// Stop a phone's screen showing here.
+    /// Gesture sharing: catch a file a trusted device is holding (open palm or the Catch button).
+    /// With no id, catches the newest one.
+    pub fn gesture_claim(&self, transfer_id: Option<&str>) -> bool {
+        let id = {
+            let inner = self.inner.lock().unwrap();
+            match transfer_id {
+                Some(t) => inner.held.contains_key(t).then(|| t.to_string()),
+                None => inner.held.values().max_by_key(|v| v["started_ms"].as_u64().unwrap_or(0)).and_then(|v| v["id"].as_str().map(String::from)),
+            }
+        };
+        match id {
+            Some(id) => {
+                let ok = self.controls.claim(&id);
+                if let Some(v) = self.inner.lock().unwrap().held.get_mut(&id) {
+                    v["claimed"] = json!(true);
+                }
+                self.push("held");
+                ok
+            }
+            None => false,
+        }
+    }
+
     pub fn mirror_stop(&self, transfer_id: &str) -> bool {
         self.controls.cancel(transfer_id, false)
     }
@@ -873,7 +921,7 @@ impl App {
         }
         if let Some(id) = id {
             let mut inner = self.inner.lock().unwrap();
-            inner.manual.insert(id.clone(), Peer { id, name: host.clone(), dev: DevType::Android, ip: host, port, room: None });
+            inner.manual.insert(id.clone(), Peer { id, name: host.clone(), dev: DevType::Android, ip: host, port, room: None, gesture: false });
         }
         self.push("devices");
         Ok(())
@@ -1333,6 +1381,14 @@ impl App {
             self.push("chat");
             return;
         }
+        // Gesture sharing: a held copy that was never released was never shared. Leave no trace.
+        if inner.held.remove(&rep.transfer_id).is_some() && !matches!(rep.outcome, Outcome::Completed | Outcome::Partial) {
+            inner.transfers.remove(&rep.transfer_id);
+            inner.recv_kind.remove(&rep.transfer_id);
+            drop(inner);
+            self.push("held");
+            return;
+        }
         let view = inner.transfers.remove(&rep.transfer_id);
         let meta = inner.send_meta.remove(&rep.transfer_id);
         inner.offers.remove(&rep.transfer_id);
@@ -1549,6 +1605,30 @@ async fn pump(app: Arc<App>, mut rx: mpsc::UnboundedReceiver<Event>) {
                     let _ = o.responder.send(Decision::Decline);
                     continue;
                 }
+                if let Some(grab) = o.gesture.clone() {
+                    // Gesture sharing: only trusted devices, and only an early hidden copy. Nothing is
+                    // saved unless the sender releases it to this PC (palm, Catch, or its swipe).
+                    let on = app.inner.lock().unwrap().settings.gesture;
+                    if !trusted || !on {
+                        app.inner.lock().unwrap().recv_kind.remove(&o.transfer_id);
+                        let _ = o.responder.send(Decision::Decline);
+                        continue;
+                    }
+                    let v = json!({
+                        "id": o.transfer_id, "grab": grab, "peer_id": o.peer.id, "peer_name": o.peer.name,
+                        "files": o.files.len(), "bytes": o.total_bytes,
+                        "names": o.files.iter().take(3).map(|f| f.path.rsplit('/').next().unwrap_or(&f.path).to_string()).collect::<Vec<_>>(),
+                        "started_ms": now_ms(), "claimed": false,
+                    });
+                    {
+                        let mut inner = app.inner.lock().unwrap();
+                        inner.recv_kind.insert(o.transfer_id.clone(), "gesture".into());
+                        inner.held.insert(o.transfer_id.clone(), v);
+                    }
+                    let _ = o.responder.send(Decision::Accept);
+                    app.push("held");
+                    continue;
+                }
                 if o.mirror.is_some() && trusted {
                     // A remembered phone showing its screen: the phone's user just chose this PC.
                     let _ = o.responder.send(Decision::Accept);
@@ -1681,6 +1761,8 @@ async fn pump(app: Arc<App>, mut rx: mpsc::UnboundedReceiver<Event>) {
                 app.push("mirror");
             }
             Event::MirrorWindow { transfer_id, action } => app.ui.mirror_window(&transfer_id, &action),
+            // This PC doesn't send by gesture (it only catches), so no claim can arrive here.
+            Event::GestureClaim { .. } => {}
             Event::MirrorEnded { transfer_id, peer, reason, elapsed_ms } => {
                 log::info!("mirroring from {} ended after {} s: {reason}", peer.name, elapsed_ms / 1000);
                 app.inner.lock().unwrap().mirrors.remove(&transfer_id);

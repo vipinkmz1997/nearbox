@@ -107,6 +107,16 @@ for dir in rust-to-kotlin kotlin-to-rust; do
   same "$W/src/Trip/day 1/IMG_0001.jpg" "$W/in-s-$dir/Trip/day 1/IMG_0001.jpg"
   [ ! -e "$W/in-s-$dir/Trip (1)" ] || fail "sync made a second folder"
   echo "   ok: text arrived intact; sync merged into the same folder"
+
+  echo "== $dir: gesture sharing (held copy, claimed by the receiver, then released)"
+  timeout 120 $RX receive --dir "$W/in-g-$dir" --port 54107 --once --claim-after 500 --identity "$W/id-grx-$dir" > "$W/g.rx" 2>/dev/null &
+  wait_listen "$W/g.rx"
+  $TX send --to 127.0.0.1:54107 --identity "$W/id-gtx-$dir" --gesture 0123456789abcdef "$W/src/Trip/day 1/IMG_0001.jpg" > "$W/g.tx" 2>/dev/null || fail "gesture send failed: $(cat "$W/g.tx")"
+  wait
+  grep -q claimed "$W/g.tx" || fail "the claim didn't reach the sender: $(cat "$W/g.tx")"
+  [ "$(field "$W/g.rx" offer "d['gesture']")" = "0123456789abcdef" ] || fail "gesture id lost"
+  same "$W/src/Trip/day 1/IMG_0001.jpg" "$W/in-g-$dir/IMG_0001.jpg"
+  echo "   ok: claimed, released and saved intact"
 done
 echo "== screen mirroring: phone engine (Kotlin) to PC engine (Rust)"
 timeout 60 $RUST receive --dir "$W/in-m" --port 54106 --once --watch --identity "$W/id-mrx" > "$W/m.rx" 2>/dev/null &

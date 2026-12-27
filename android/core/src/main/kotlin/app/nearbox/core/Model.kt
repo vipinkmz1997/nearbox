@@ -34,6 +34,8 @@ class LocalInfo(
     @Volatile var qrToken: String = "",
     /** Room this device is broadcasting, announced in discovery. */
     @Volatile var room: RoomAd? = null,
+    /** Accepts gesture sharing (announced as `"g":true`). */
+    @Volatile var gesture: Boolean = false,
 )
 
 /** A broadcast room as announced: name, web port, access token and file count. */
@@ -103,6 +105,11 @@ class IncomingOffer(
     val sync: String? = null,
     /** A chat message (the text is the message). */
     val chat: Boolean = false,
+    /**
+     * Gesture sharing: the grab id. Accepting only starts a hidden early copy; nothing is saved until
+     * the sender releases the file to this device (palm, Catch, or the sender's swipe).
+     */
+    val gesture: String? = null,
     val respond: (accept: Boolean) -> Unit,
 )
 
@@ -115,6 +122,8 @@ interface EngineListener {
     fun onStarted(transferId: String, peer: PeerInfo, direction: Direction, bytesTotal: Long, filesTotal: Int) {}
     fun onProgress(p: Progress) {}
     fun onFinished(r: TransferReport) {}
+    /** Sender side, gesture sharing: the receiver claimed the held file. Release it to the winner. */
+    fun onGestureClaim(transferId: String) {}
 }
 
 class NearboxException(message: String, val kind: Kind = Kind.PROTOCOL) : Exception(message) {
@@ -137,11 +146,41 @@ class Control(val peer: String = "") {
         this.pause = pause
         cancelled = true
         onCancel?.let { runCatching { it() } }
+        synchronized(lock) { lock.notifyAll() }
     }
 
     fun onCancel(f: (() -> Unit)?) {
         onCancel = f
         if (cancelled && f != null) runCatching { f() }
+    }
+
+    /** Gesture sharing, sender side: the held file goes to this receiver. */
+    @Volatile var released = false
+        private set
+    /** Gesture sharing, receiver side: this device's user wants the held file. */
+    @Volatile var claimed = false
+        private set
+    @Volatile private var onClaim: (() -> Unit)? = null
+    private val lock = Object()
+
+    fun release() {
+        released = true
+        synchronized(lock) { lock.notifyAll() }
+    }
+
+    fun claim() {
+        claimed = true
+        onClaim?.let { runCatching { it() } }
+    }
+
+    fun onClaim(f: (() -> Unit)?) {
+        onClaim = f
+        if (claimed && f != null) runCatching { f() }
+    }
+
+    /** Waits up to [ms] for [release] or a cancel. */
+    fun awaitRelease(ms: Long) {
+        synchronized(lock) { if (!released && !cancelled) lock.wait(ms) }
     }
 
     fun check() {
@@ -162,6 +201,11 @@ class Controls {
      */
     fun takeOver(id: String, peer: String): Boolean = map[id]?.takeIf { it.peer == peer }?.let { it.supersede(); true } ?: false
     fun cancel(id: String, pause: Boolean): Boolean = map[id]?.let { it.cancel(pause); true } ?: false
+    /** Gesture sharing, sender side: give the held file to this transfer's receiver. */
+    fun release(id: String): Boolean = map[id]?.let { it.release(); true } ?: false
+    /** Gesture sharing, receiver side: claim the held file of this transfer. */
+    fun claim(id: String): Boolean = map[id]?.let { it.claim(); true } ?: false
+    fun get(id: String): Control? = map[id]
     val active: Int get() = map.size
 }
 

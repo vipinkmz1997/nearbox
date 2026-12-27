@@ -33,7 +33,13 @@ pub struct SendRequest {
     pub sync: Option<String>,
     /// Send `text` as a chat message.
     pub chat: bool,
+    /// Gesture sharing: the grab id. The files are copied early and the receiver keeps them hidden
+    /// until `Controls::release` is called for this transfer (or deletes them on cancel).
+    pub gesture: Option<String>,
 }
+
+/// Longest a gesture copy waits for a release after all data is sent. The app gives up much sooner.
+const GESTURE_HOLD: Duration = Duration::from_secs(60);
 
 pub fn new_transfer_id() -> String {
     hex::encode(random_bytes::<16>())
@@ -84,13 +90,21 @@ async fn hash_prefix(path: &std::path::Path, len: u64) -> Result<Hasher> {
 }
 
 /// Fails fast if the user cancelled or the receiver sent a cancel.
-fn check(control: &Control, peer_msgs: &mut mpsc::UnboundedReceiver<Result<Msg>>, early: &mut Option<Result<Msg>>) -> Result<()> {
+fn check(
+    control: &Control,
+    peer_msgs: &mut mpsc::UnboundedReceiver<Result<Msg>>,
+    early: &mut Option<Result<Msg>>,
+    tx: Option<&EventTx>,
+    transfer_id: &str,
+) -> Result<()> {
     if control.token.is_cancelled() {
         return Err(Error::Cancelled { pause: control.is_pause() });
     }
-    if let Ok(m) = peer_msgs.try_recv() {
+    while early.is_none() {
+        let Ok(m) = peer_msgs.try_recv() else { break };
         match m {
             Ok(Msg::Cancel { reason }) => return Err(Error::PeerCancelled(reason)),
+            Ok(Msg::Claim) => claimed(tx, transfer_id),
             other => *early = Some(other),
         }
     }
@@ -100,6 +114,12 @@ fn check(control: &Control, peer_msgs: &mut mpsc::UnboundedReceiver<Result<Msg>>
     Ok(())
 }
 
+
+fn claimed(tx: Option<&EventTx>, transfer_id: &str) {
+    if let Some(tx) = tx {
+        let _ = tx.send(Event::GestureClaim { transfer_id: transfer_id.to_string() });
+    }
+}
 
 pub(crate) type ClientRd = tokio::io::ReadHalf<tokio_rustls::client::TlsStream<TcpStream>>;
 pub(crate) type ClientWr = tokio::io::WriteHalf<tokio_rustls::client::TlsStream<TcpStream>>;
@@ -190,6 +210,7 @@ async fn run(
             sync: req.sync.clone(),
             chat: req.chat,
             mirror: None,
+            gesture: req.gesture.clone().map(|g| crate::messages::GestureOffer { g }),
         },
     )
     .await?;
@@ -237,9 +258,12 @@ async fn run(
 
     let mut early: Option<Result<Msg>> = None;
     let mut buf = vec![0u8; CHUNK];
+    let gesture = req.gesture.is_some();
+    let mut release_sent = !gesture;
+    let tid = req.transfer_id.as_str();
     let result = async {
         for (i, item) in req.files.iter().enumerate() {
-            check(control, &mut peer_msgs, &mut early)?;
+            check(control, &mut peer_msgs, &mut early, tx, tid)?;
             meter.current_file = item.rel.clone();
             let a = &accept[i];
             let mut offset = 0u64;
@@ -272,25 +296,61 @@ async fn run(
                     stall(write_data(&mut wr, &buf[..n])).await?;
                     left -= n as u64;
                     meter.add(n as u64);
-                    check(control, &mut peer_msgs, &mut early)?;
+                    check(control, &mut peer_msgs, &mut early, tx, tid)?;
+                    if !release_sent && control.is_released() {
+                        release_sent = true;
+                        stall(write_msg(&mut wr, &Msg::Release)).await?;
+                    }
                 }
             }
             stall(write_msg(&mut wr, &Msg::End { i, h: hasher.hex() })).await?;
             meter.files_done += 1;
             meter.maybe_emit(true);
         }
+        // Gesture sharing: everything is there but hidden; wait for the user to pick this device.
+        if !release_sent {
+            let deadline = tokio::time::Instant::now() + GESTURE_HOLD;
+            let mut ping = tokio::time::interval_at(tokio::time::Instant::now() + Duration::from_secs(15), Duration::from_secs(15));
+            while !control.is_released() {
+                if let Some(m) = early.take() {
+                    match m? {
+                        Msg::Claim => claimed(tx, tid),
+                        Msg::Cancel { reason } => return Err(Error::PeerCancelled(reason)),
+                        m => return proto(format!("unexpected {} while holding", m.name())),
+                    }
+                    continue;
+                }
+                tokio::select! {
+                    _ = control.token.cancelled() => return Err(Error::Cancelled { pause: control.is_pause() }),
+                    _ = control.poke.notified() => {}
+                    _ = ping.tick() => stall(write_msg(&mut wr, &Msg::Ping)).await?,
+                    _ = tokio::time::sleep_until(deadline) => return Err(Error::Cancelled { pause: false }),
+                    m = peer_msgs.recv() => match m {
+                        None => return proto("connection closed while holding"),
+                        Some(m) => early = Some(m),
+                    },
+                }
+            }
+            stall(write_msg(&mut wr, &Msg::Release)).await?;
+        }
         stall(write_msg(&mut wr, &Msg::Fin)).await?;
         // Wait for the receiver's result.
-        let done = match early.take() {
-            Some(m) => m?,
-            None => tokio::select! {
-                _ = control.token.cancelled() => return Err(Error::Cancelled { pause: control.is_pause() }),
-                m = tokio::time::timeout(Duration::from_secs(120), peer_msgs.recv()) => match m {
-                    Err(_) => return Err(Error::Timeout("the other device to confirm")),
-                    Ok(None) => return proto("connection closed before confirmation"),
-                    Ok(Some(m)) => m?,
+        let done = loop {
+            let m = match early.take() {
+                Some(m) => m?,
+                None => tokio::select! {
+                    _ = control.token.cancelled() => return Err(Error::Cancelled { pause: control.is_pause() }),
+                    m = tokio::time::timeout(Duration::from_secs(120), peer_msgs.recv()) => match m {
+                        Err(_) => return Err(Error::Timeout("the other device to confirm")),
+                        Ok(None) => return proto("connection closed before confirmation"),
+                        Ok(Some(m)) => m?,
+                    },
                 },
-            },
+            };
+            // A late claim (palm shown just as we released) changes nothing.
+            if !matches!(m, Msg::Claim) {
+                break m;
+            }
         };
         let files: Vec<DoneFile> = match done {
             Msg::Done { files } => files,

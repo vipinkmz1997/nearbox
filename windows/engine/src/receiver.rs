@@ -170,8 +170,8 @@ async fn pair(ctx: &Ctx, rd: &mut Rd, wr: &mut Wr, peer_id: &str, addr: SocketAd
 
 async fn session(ctx: &Ctx, rd: &mut Rd, wr: &mut Wr, peer_id: &str, addr: SocketAddr, pending_key: &mut Option<String>) -> Result<()> {
     let pairing = pair(ctx, rd, wr, peer_id, addr).await?;
-    let (transfer_id, wire_files, wire_dirs, text, sync, chat, mirror) = match read_msg(rd, MSG_SECS, "offer").await? {
-        Msg::Offer { id, files, dirs, text, sync, chat, mirror } => (id, files, dirs, text, sync, chat, mirror),
+    let (transfer_id, wire_files, wire_dirs, text, sync, chat, mirror, gesture) = match read_msg(rd, MSG_SECS, "offer").await? {
+        Msg::Offer { id, files, dirs, text, sync, chat, mirror, gesture } => (id, files, dirs, text, sync, chat, mirror, gesture),
         m => return proto(format!("expected offer, got {}", m.name())),
     };
     let decline = |reason: &str| Msg::Decline { reason: reason.to_string() };
@@ -181,6 +181,7 @@ async fn session(ctx: &Ctx, rd: &mut Rd, wr: &mut Wr, peer_id: &str, addr: Socke
             && text.is_none()
             && sync.is_none()
             && !chat
+            && gesture.is_none()
             && m.is_valid()
             && transfer_id.len() == 32
             && transfer_id.chars().all(|c| c.is_ascii_hexdigit());
@@ -209,6 +210,9 @@ async fn session(ctx: &Ctx, rd: &mut Rd, wr: &mut Wr, peer_id: &str, addr: Socke
         },
         None => None,
     };
+    // A gesture offer carries files only, and nothing is saved until the sender releases them.
+    valid &= gesture.as_ref().map_or(true, |g| g.is_valid() && !wire_files.is_empty() && text.is_none() && sync.is_none() && !chat);
+    let gesture = gesture.map(|g| g.g);
     valid &= wire_files.len() <= MAX_FILES && wire_dirs.len() <= MAX_DIRS;
     valid &= transfer_id.len() == 32 && transfer_id.chars().all(|c| c.is_ascii_hexdigit());
     if valid {
@@ -320,6 +324,7 @@ async fn session(ctx: &Ctx, rd: &mut Rd, wr: &mut Wr, peer_id: &str, addr: Socke
         sync: sync.clone(),
         chat,
         mirror: None,
+        gesture: gesture.clone(),
         responder: resp_tx,
     }));
     let decision = tokio::select! {
@@ -364,7 +369,8 @@ async fn session(ctx: &Ctx, rd: &mut Rd, wr: &mut Wr, peer_id: &str, addr: Socke
         files_total: files.len(),
     });
     let mut meter = Meter::new(&transfer_id, Direction::Receive, total, files.len(), Some(ctx.tx.clone()));
-    let result = receive_data(rd, wr, &mut session, existing, &files, &control, &mut meter).await;
+    let held = gesture.is_some();
+    let result = receive_data(rd, wr, &mut session, existing, &files, &control, &mut meter, held).await;
     if control.is_superseded() {
         // A newer connection carries on with this transfer; it reports the outcome.
         ctx.controls.remove_same(&transfer_id, &control);
@@ -393,8 +399,18 @@ async fn session(ctx: &Ctx, rd: &mut Rd, wr: &mut Wr, peer_id: &str, addr: Socke
                 (Outcome::Cancelled, vec![])
             }
         }
-        Err(e) => (Outcome::Failed(e.to_string()), vec![]),
+        Err(e) => {
+            // A held gesture file that never got released must not linger: it was never shared.
+            if held {
+                session.discard_all();
+            }
+            (Outcome::Failed(e.to_string()), vec![])
+        }
     };
+    // Same for a gesture copy that was paused: there is no resuming a grab.
+    if held && matches!(outcome, Outcome::Paused) {
+        session.discard_all();
+    }
     meter.maybe_emit(true);
     let _ = ctx.tx.send(Event::Finished(TransferReport {
         transfer_id: transfer_id.clone(),
@@ -445,6 +461,7 @@ async fn mirror_session(
         sync: None,
         chat: false,
         mirror: Some(offer.clone()),
+        gesture: None,
         responder: resp_tx,
     }));
     let decision = tokio::select! {
@@ -506,32 +523,58 @@ async fn receive_data(
     files: &[(String, u64, u64)],
     control: &Control,
     meter: &mut Meter,
+    gesture: bool,
 ) -> Result<Vec<FileResult>> {
     let mut existing: Vec<Option<Existing>> = existing.into_iter().map(Some).collect();
     let mut results: Vec<Option<FileResult>> = vec![None; files.len()];
     let mut buf = vec![0u8; MAX_DATA];
     let mut cur: Option<Current> = None;
+    // Gesture sharing: complete, checked files waiting for the sender's release (index, hash).
+    let mut released = !gesture;
+    let mut held: Vec<(usize, String)> = Vec::new();
+    let mut claim_sent = false;
     loop {
-        let frame = tokio::select! {
-            _ = control.token.cancelled() => {
-                let pause = control.is_pause();
-                if let Some(c) = cur.as_mut() { if let Some(f) = c.file.as_mut() { let _ = f.flush().await; } }
-                if control.is_superseded() {
-                    // This connection is dead; a new one takes over. Nothing to tell anyone.
-                    return Err(Error::Cancelled { pause: true });
+        if gesture && !claim_sent && control.is_claimed() {
+            claim_sent = true;
+            write_msg(wr, &Msg::Claim).await?;
+        }
+        // The read is kept alive while we answer a claim, so no frame is ever cut in half.
+        let frame = {
+            let mut read = Box::pin(tokio::time::timeout(Duration::from_secs(MSG_SECS), read_frame(rd, &mut buf)));
+            loop {
+                tokio::select! {
+                    _ = control.poke.notified(), if gesture && !claim_sent => {
+                        if control.is_claimed() {
+                            claim_sent = true;
+                            write_msg(wr, &Msg::Claim).await?;
+                        }
+                    }
+                    _ = control.token.cancelled() => break None,
+                    f = &mut read => break Some(match f {
+                        Err(_) => Err(Error::Timeout("data")),
+                        Ok(r) => r,
+                    }),
                 }
-                let _ = write_msg(wr, &Msg::Cancel { reason: if pause { "pause".into() } else { "user".into() } }).await;
-                // Keep reading briefly so the sender sees our cancel before the connection closes
-                // (closing with unread data makes some systems, notably Windows, reset the connection
-                // and drop the cancel message).
-                let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
-                while let Ok(Ok(_)) = tokio::time::timeout_at(deadline, read_frame(rd, &mut buf)).await {}
-                return Err(Error::Cancelled { pause });
             }
-            f = tokio::time::timeout(Duration::from_secs(MSG_SECS), read_frame(rd, &mut buf)) => match f {
-                Err(_) => Err(Error::Timeout("data")),
-                Ok(r) => r,
-            },
+        };
+        let Some(frame) = frame else {
+            let pause = control.is_pause();
+            if let Some(c) = cur.as_mut() {
+                if let Some(f) = c.file.as_mut() {
+                    let _ = f.flush().await;
+                }
+            }
+            if control.is_superseded() {
+                // This connection is dead; a new one takes over. Nothing to tell anyone.
+                return Err(Error::Cancelled { pause: true });
+            }
+            let _ = write_msg(wr, &Msg::Cancel { reason: if pause { "pause".into() } else { "user".into() } }).await;
+            // Keep reading briefly so the sender sees our cancel before the connection closes
+            // (closing with unread data makes some systems, notably Windows, reset the connection
+            // and drop the cancel message).
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+            while let Ok(Ok(_)) = tokio::time::timeout_at(deadline, read_frame(rd, &mut buf)).await {}
+            return Err(Error::Cancelled { pause });
         };
         let frame = match frame {
             Ok(f) => f,
@@ -601,7 +644,11 @@ async fn receive_data(
                     f.flush().await?;
                     drop(f);
                     let got = c.hasher.hex();
-                    if eq_hex(&got, &h) {
+                    if eq_hex(&got, &h) && !released {
+                        // Checked, but stays hidden in the staging folder until released.
+                        held.push((i, got));
+                        FileResult { path: files[i].0.clone(), saved_as: None, size, ok: true, error: None }
+                    } else if eq_hex(&got, &h) {
                         let name = {
                             // finalize does blocking filesystem work; it is short.
                             session.finalize(i, &got)
@@ -625,7 +672,21 @@ async fn receive_data(
                 meter.files_done += 1;
                 meter.maybe_emit(true);
             }
+            Frame::Msg(Msg::Release) if gesture && !released => {
+                released = true;
+                for (i, hash) in std::mem::take(&mut held) {
+                    let size = files[i].1;
+                    results[i] = Some(match session.finalize(i, &hash) {
+                        Ok(n) => FileResult { path: files[i].0.clone(), saved_as: Some(n), size, ok: true, error: None },
+                        Err(e) => FileResult { path: files[i].0.clone(), saved_as: None, size, ok: false, error: Some(format!("save_failed: {e}")) },
+                    });
+                }
+            }
+            Frame::Msg(Msg::Ping) if gesture => {}
             Frame::Msg(Msg::Fin) => {
+                if !released {
+                    return proto("finished before the file was released");
+                }
                 if cur.is_some() || results.iter().any(|r| r.is_none()) {
                     return proto("finished before all files were sent");
                 }

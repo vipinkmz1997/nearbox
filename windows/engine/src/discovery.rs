@@ -27,6 +27,9 @@ pub struct Announce {
     /// A room this device is broadcasting (0.4.0): anyone nearby can open it in a browser.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub room: Option<RoomAd>,
+    /// Accepts gesture sharing.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub g: bool,
 }
 
 /// A broadcast room as announced: name, web port, access token and file count.
@@ -61,6 +64,8 @@ pub struct Peer {
     pub ip: String,
     pub port: u16,
     pub room: Option<RoomAd>,
+    /// The device accepts gesture sharing.
+    pub gesture: bool,
 }
 
 pub const PEER_TTL: Duration = Duration::from_secs(7);
@@ -150,6 +155,7 @@ pub fn start(
             port: port.load(Ordering::Relaxed),
             q,
             room: l.room.clone(),
+            g: l.gesture,
         };
         serde_json::to_vec(&a).unwrap_or_default()
     };
@@ -203,7 +209,7 @@ pub fn start(
                         let _ = sock.send_to(&make(false), SocketAddr::new(from.ip(), udp_port)).await;
                     }
                     let name: String = a.name.chars().filter(|c| !c.is_control()).take(64).collect();
-                    let peer = Peer { id: a.id.clone(), name, dev: DevType::parse(&a.dev), ip: ip.to_string(), port: a.port, room: a.room.and_then(RoomAd::clean) };
+                    let peer = Peer { id: a.id.clone(), name, dev: DevType::parse(&a.dev), ip: ip.to_string(), port: a.port, room: a.room.and_then(RoomAd::clean), gesture: a.g };
                     peers.insert(a.id, (peer, Instant::now()));
                 }
             }

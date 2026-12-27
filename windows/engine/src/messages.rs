@@ -59,6 +59,10 @@ pub enum Msg {
         /// Screen mirroring: the sender wants to show its screen (no files, no text).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         mirror: Option<MirrorOffer>,
+        /// Gesture sharing: files sent early while the sender holds them; the receiver keeps them
+        /// hidden until the sender sends `release` (or deletes them on cancel).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        gesture: Option<GestureOffer>,
     },
     Accept {
         files: Vec<AcceptFile>,
@@ -84,6 +88,22 @@ pub enum Msg {
     },
     /// Keeps a mirroring connection alive while nothing else is sent.
     Ping,
+    /// Gesture sharing, receiver to sender: "I want this file" (open palm or Catch).
+    Claim,
+    /// Gesture sharing, sender to receiver: the file is yours, save it.
+    Release,
+}
+
+/// A gesture offer: `g` names the grab, shared by every device the held file is sent to.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct GestureOffer {
+    pub g: String,
+}
+
+impl GestureOffer {
+    pub fn is_valid(&self) -> bool {
+        (8..=64).contains(&self.g.len()) && self.g.chars().all(|c| c.is_ascii_hexdigit())
+    }
 }
 
 /// What a mirroring sender offers: its picture size and whether sound comes too.
@@ -121,6 +141,8 @@ impl Msg {
             Msg::Done { .. } => "done",
             Msg::Cancel { .. } => "cancel",
             Msg::Ping => "ping",
+            Msg::Claim => "claim",
+            Msg::Release => "release",
         }
     }
 }
@@ -137,5 +159,9 @@ mod tests {
         assert!(matches!(m, Msg::File { i: 3, o: 7 }));
         let a = serde_json::to_string(&Msg::Accept { files: vec![AcceptFile { o: 0, h: None }] }).unwrap();
         assert_eq!(a, r#"{"t":"accept","files":[{"o":0}]}"#);
+        assert_eq!(serde_json::to_string(&Msg::Claim).unwrap(), r#"{"t":"claim"}"#);
+        assert_eq!(serde_json::to_string(&Msg::Release).unwrap(), r#"{"t":"release"}"#);
+        let o: Msg = serde_json::from_str(r#"{"t":"offer","id":"00","files":[],"gesture":{"g":"0123456789abcdef"}}"#).unwrap();
+        assert!(matches!(o, Msg::Offer { gesture: Some(g), .. } if g.is_valid()));
     }
 }

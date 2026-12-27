@@ -59,7 +59,15 @@ class SendRequest(
     val sync: String? = null,
     /** Send [text] as a chat message. */
     val chat: Boolean = false,
+    /**
+     * Gesture sharing: the grab id. The files are copied early and the receiver keeps them hidden until
+     * [Control.release] is called for this transfer (or deletes them on cancel).
+     */
+    val gesture: String? = null,
 )
+
+/** Longest a gesture copy waits for a release after all data is sent. The app gives up much sooner. */
+const val GESTURE_HOLD_MS = 60_000L
 
 class Sender(private val identity: Identity, private val local: LocalInfo) {
 
@@ -130,6 +138,7 @@ class Sender(private val identity: Identity, private val local: LocalInfo) {
             req.text?.let { offerMsg["text"] = it }
             req.sync?.let { offerMsg["sync"] = it }
             if (req.chat) offerMsg["chat"] = true
+            req.gesture?.let { offerMsg["gesture"] = mapOf("g" to it) }
             w.msg(offerMsg)
             // While waiting for approval, a user cancel sends a cancel message.
             control.onCancel {
@@ -155,10 +164,17 @@ class Sender(private val identity: Identity, private val local: LocalInfo) {
                     runCatching { w.msg(mapOf("t" to "cancel", "reason" to if (control.pause) "pause" else "user")) }
                     control.check()
                 }
-                val f = r.next(0) ?: return
-                if (f is Frame.Msg && f.t == "cancel") throw peerCancel(f)
-                if (f is Frame.End) throw NearboxException(f.error?.message ?: "connection closed")
-                throw NearboxException("unexpected message while sending")
+                while (true) {
+                    val f = r.next(0) ?: return
+                    if (f is Frame.Msg && f.t == "claim" && req.gesture != null) { listener?.onGestureClaim(req.transferId); continue }
+                    if (f is Frame.Msg && f.t == "cancel") throw peerCancel(f)
+                    if (f is Frame.End) throw NearboxException(f.error?.message ?: "connection closed")
+                    throw NearboxException("unexpected message while sending")
+                }
+            }
+            var releaseSent = req.gesture == null
+            fun maybeRelease() {
+                if (!releaseSent && control.released) { releaseSent = true; w.msg(mapOf("t" to "release")) }
             }
             try {
                 req.files.forEachIndexed { i, src ->
@@ -196,12 +212,26 @@ class Sender(private val identity: Identity, private val local: LocalInfo) {
                                 left -= n
                                 meter.add(n.toLong())
                                 checkAll()
+                                maybeRelease()
                             }
                         }
                     }
                     w.msg(mapOf("t" to "end", "i" to i.toLong(), "h" to hasher.hex()))
                     meter.filesDone++
                     meter.emit(true)
+                }
+                // Gesture sharing: everything is there but hidden; wait for the user to pick this device.
+                if (!releaseSent) {
+                    val until = System.currentTimeMillis() + GESTURE_HOLD_MS
+                    var nextPing = System.currentTimeMillis() + 15_000
+                    while (!control.released) {
+                        checkAll()
+                        val now = System.currentTimeMillis()
+                        if (now >= until) control.cancel(false)
+                        if (now >= nextPing) { w.msg(mapOf("t" to "ping")); nextPing = now + 15_000 }
+                        control.awaitRelease(100)
+                    }
+                    maybeRelease()
                 }
                 w.msg(mapOf("t" to "fin"))
             } catch (e: Exception) {
@@ -216,7 +246,9 @@ class Sender(private val identity: Identity, private val local: LocalInfo) {
                 control.check()
                 throw e
             }
-            val done = r.nextMsg(120_000, "the other device to confirm")
+            var done = r.nextMsg(120_000, "the other device to confirm")
+            // A late claim (palm shown just as we released) changes nothing.
+            while (done.t == "claim") done = r.nextMsg(120_000, "the other device to confirm")
             if (done.t == "cancel") throw peerCancel(done)
             if (done.t != "done") throw NearboxException("expected done")
             val out = req.files.map { FileResult(it.rel, null, it.size, false, "missing") }.toMutableList()

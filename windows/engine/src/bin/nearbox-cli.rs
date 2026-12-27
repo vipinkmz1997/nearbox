@@ -4,6 +4,7 @@
 //!   nearbox-cli receive  --dir DIR [--port P] [--accept|--decline] [--once] [--cancel-after BYTES] [--pause-after BYTES]
 //!   nearbox-cli send     --to HOST:PORT [--expect ID] [--id TRANSFER_ID] [--pause-after BYTES] [--cancel-after BYTES] PATH...
 //!   nearbox-cli discover [--secs N]
+//!   gesture sharing: send --gesture GRAB_ID (releases on the receiver's claim); receive --claim-after MS
 //!   nearbox-cli mirror-send --to HOST:PORT [--expect ID] [--h264 FILE] [--fps N] [--secs N] [--audio]
 //!   (receive also accepts mirroring; --watch reads the stream like the viewer and prints counts)
 //! Common: [--identity DIR] [--name NAME]
@@ -55,8 +56,16 @@ async fn main() {
             while let Some(ev) = rx.recv().await {
                 match ev {
                     Event::Offer(o) => {
-                        out(json!({"event":"offer","id":o.transfer_id,"from":o.peer,"sas":o.sas,"files":o.files.len(),"bytes":o.total_bytes,"have":o.already_have_bytes,"qr":o.qr_verified,"text":o.text,"sync":o.sync,"chat":o.chat}));
+                        out(json!({"event":"offer","id":o.transfer_id,"from":o.peer,"sas":o.sas,"files":o.files.len(),"bytes":o.total_bytes,"have":o.already_have_bytes,"qr":o.qr_verified,"text":o.text,"sync":o.sync,"chat":o.chat,"gesture":o.gesture}));
                         let _ = o.responder.send(if decline { Decision::Decline } else { Decision::Accept });
+                        // Gesture sharing: catch the held file after a moment, like an open palm.
+                        if let (Some(_), Some(ms), false) = (&o.gesture, arg(&args, "--claim-after").and_then(|v| v.parse::<u64>().ok()), decline) {
+                            let (c, id) = (controls.clone(), o.transfer_id.clone());
+                            tokio::spawn(async move {
+                                tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
+                                c.claim(&id);
+                            });
+                        }
                     }
                     Event::Progress(p) => {
                         if let Some(n) = cancel_after.or(pause_after) {
@@ -125,6 +134,7 @@ async fn main() {
                 text: arg(&args, "--text"),
                 sync: arg(&args, "--sync"),
                 chat: args.iter().any(|a| a == "--chat"),
+                gesture: arg(&args, "--gesture"),
             };
             let cancel_after: Option<u64> = arg(&args, "--cancel-after").and_then(|v| v.parse().ok());
             let pause_after: Option<u64> = arg(&args, "--pause-after").and_then(|v| v.parse().ok());
@@ -137,6 +147,10 @@ async fn main() {
                     match ev {
                         Event::Connected { peer, sas, .. } => out(json!({"event":"connected","peer":peer,"sas":sas})),
                         Event::Accepted { .. } => out(json!({"event":"accepted"})),
+                        Event::GestureClaim { .. } => {
+                            out(json!({"event":"claimed"}));
+                            c2.release();
+                        }
                         Event::Progress(p) => {
                             if let Some(n) = cancel_after.or(pause_after) {
                                 if p.bytes_done >= n {

@@ -117,6 +117,11 @@ class Receiver(
             wireDirs.size <= Protocol.MAX_DIRS && transferId.length == 32 && transferId.all { Character.digit(it, 16) >= 0 }
         // A chat message is text only.
         val chat = offer["chat"] == true
+        // Gesture sharing: files only, and nothing is saved until the sender releases them.
+        @Suppress("UNCHECKED_CAST") val rawGesture = offer["gesture"] as? Map<String, Any?>
+        val gesture = rawGesture?.str("g")
+        if (offer["gesture"] != null && (gesture == null || gesture.length !in 8..64 || !gesture.all { Character.digit(it, 16) >= 0 } ||
+                wireFiles.isEmpty() || text != null || rawSync != null || chat)) valid = false
         if (chat && (wireFiles.isNotEmpty() || wireDirs.isNotEmpty() || rawSync != null || text == null || text.toByteArray().size > Protocol.MAX_CHAT)) valid = false
         val files = ArrayList<OfferFile>()
         val dirs = ArrayList<String>()
@@ -168,7 +173,7 @@ class Receiver(
 
         // Ask the user, while watching for the sender giving up.
         val answer = CompletableFuture<Boolean>()
-        listener.onOffer(IncomingOffer(transferId, p.peer, p.sas, p.qrVerified, files, dirs.size, total, haveTotal, text, sync, chat) { answer.complete(it) })
+        listener.onOffer(IncomingOffer(transferId, p.peer, p.sas, p.qrVerified, files, dirs.size, total, haveTotal, text, sync, chat, gesture) { answer.complete(it) })
         val deadline = System.currentTimeMillis() + 120_000
         var accepted: Boolean? = null
         while (accepted == null) {
@@ -214,10 +219,12 @@ class Receiver(
             runCatching { w.msg(mapOf("t" to "cancel", "reason" to if (control.pause) "pause" else "user")) }
             Thread { Thread.sleep(3000); closeQuietly(sock) }.apply { isDaemon = true }.start()
         }
+        // Gesture sharing: the user here showed an open palm or pressed Catch.
+        if (gesture != null) control.onClaim { runCatching { w.msg(mapOf("t" to "claim")) } }
         var outcome: Outcome
         var results: List<FileResult> = emptyList()
         try {
-            results = receiveData(r, w, session, existing, files, control, meter)
+            results = receiveData(r, w, session, existing, files, control, meter, gesture != null)
             val allOk = results.all { it.ok }
             if (allOk) session.complete()
             outcome = if (allOk) Outcome.Completed else Outcome.Partial
@@ -232,10 +239,16 @@ class Receiver(
                 control.cancelled -> { if (!control.pause) session.discardAll(); if (control.pause) Outcome.Paused else Outcome.Cancelled }
                 e is NearboxException && e.kind == NearboxException.Kind.PEER_PAUSED -> Outcome.Paused
                 e is NearboxException && e.kind == NearboxException.Kind.PEER_CANCELLED -> { session.discardAll(); Outcome.Cancelled }
-                else -> Outcome.Failed(e.message ?: e.javaClass.simpleName)
+                else -> {
+                    // A held gesture copy that never got released was never shared: leave nothing.
+                    if (gesture != null) session.discardAll()
+                    Outcome.Failed(e.message ?: e.javaClass.simpleName)
+                }
             }
+            if (gesture != null && outcome == Outcome.Paused) session.discardAll()
         } finally {
             control.onCancel(null)
+            control.onClaim(null)
         }
         if (control.superseded) {
             // The newer connection carries on with this transfer and reports the outcome.
@@ -257,8 +270,12 @@ class Receiver(
         files: List<OfferFile>,
         control: Control,
         meter: Meter,
+        gesture: Boolean = false,
     ): List<FileResult> {
         val results = arrayOfNulls<FileResult>(files.size)
+        // Gesture sharing: complete, checked files waiting for the sender's release (index to hash).
+        var released = !gesture
+        val held = ArrayList<Pair<Int, String>>()
         var curI = -1
         var out: OutputStream? = null
         var hasher = Hasher()
@@ -321,7 +338,11 @@ class Receiver(
                             } else {
                                 out?.close(); out = null
                                 val got = hasher.hex()
-                                if (Crypto.eqHex(got, h)) {
+                                if (Crypto.eqHex(got, h) && !released) {
+                                    // Checked, but stays hidden until released.
+                                    held.add(i to got)
+                                    FileResult(files[i].path, null, size, true, null)
+                                } else if (Crypto.eqHex(got, h)) {
                                     try { FileResult(files[i].path, session.finalize(i, got), size, true, null) } catch (e: Exception) {
                                         FileResult(files[i].path, null, size, false, "save_failed: ${e.message}")
                                     }
@@ -334,7 +355,20 @@ class Receiver(
                             meter.filesDone++
                             meter.emit(true)
                         }
+                        "release" -> {
+                            if (released) throw NearboxException("unexpected release")
+                            released = true
+                            for ((i, hash) in held) {
+                                val size = files[i].size
+                                results[i] = try { FileResult(files[i].path, session.finalize(i, hash), size, true, null) } catch (e: Exception) {
+                                    FileResult(files[i].path, null, size, false, "save_failed: ${e.message}")
+                                }
+                            }
+                            held.clear()
+                        }
+                        "ping" -> if (!gesture) throw NearboxException("unexpected ping")
                         "fin" -> {
+                            if (!released) throw NearboxException("finished before the file was released")
                             if (curI >= 0 || results.any { it == null }) throw NearboxException("finished before all files were sent")
                             runCatching { session.createDirs() }
                             val list = results.map { it!! }
