@@ -470,14 +470,14 @@ async fn mirror_session(
     let control = ctx.controls.register_for(&transfer_id, peer_id);
     let hub = crate::mirror::hub();
     let info = serde_json::json!({ "w": offer.w, "h": offer.h, "audio": offer.audio, "rate": offer.rate, "ch": offer.ch, "name": pairing.peer.name });
-    let publisher = hub.open(&transfer_id, &info);
-    let _ = ctx.tx.send(Event::MirrorStarted { transfer_id: transfer_id.clone(), peer: pairing.peer.clone(), info: offer, url: hub.url(&transfer_id), view: hub.view_url(&transfer_id) });
-    let t0 = std::time::Instant::now();
     let (tx, tid) = (ctx.tx.clone(), transfer_id.clone());
     let on_window = move |a: &str| {
         let _ = tx.send(Event::MirrorWindow { transfer_id: tid.clone(), action: a.to_string() });
     };
-    let reason = match crate::mirror::receive(rd, wr, &control, &publisher, on_window).await {
+    let publisher = hub.open(&transfer_id, &info, on_window);
+    let _ = ctx.tx.send(Event::MirrorStarted { transfer_id: transfer_id.clone(), peer: pairing.peer.clone(), info: offer, url: hub.url(&transfer_id), view: hub.view_url(&transfer_id) });
+    let t0 = std::time::Instant::now();
+    let reason = match crate::mirror::receive(rd, wr, &control, &publisher).await {
         Ok(r) => r,
         Err(Error::Timeout(_)) | Err(Error::Io(_)) => "connection lost".into(),
         Err(e) => e.to_string(),

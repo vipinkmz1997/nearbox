@@ -763,6 +763,7 @@ async fn mirror_streams_to_the_viewer_and_either_side_can_stop() {
     let decline_next = Arc::new(std::sync::atomic::AtomicBool::new(true));
     let (url_tx, mut urls) = mpsc::unbounded_channel();
     let (end_tx, mut ends) = mpsc::unbounded_channel();
+    let (win_tx, mut wins) = mpsc::unbounded_channel();
     let d2 = decline_next.clone();
     tokio::spawn(async move {
         while let Some(e) = ev.recv().await {
@@ -778,6 +779,9 @@ async fn mirror_streams_to_the_viewer_and_either_side_can_stop() {
                 }
                 Event::MirrorEnded { reason, .. } => {
                     let _ = end_tx.send(reason);
+                }
+                Event::MirrorWindow { action, .. } => {
+                    let _ = win_tx.send(action);
                 }
                 _ => {}
             }
@@ -838,20 +842,35 @@ async fn mirror_streams_to_the_viewer_and_either_side_can_stop() {
     let tid = sender::new_transfer_id();
     let mut ms = MirrorSender::connect(&phone_id, &phone, addr, Some(&id.device_id), &tid, offer, None, &Control::new()).await.unwrap();
     let (_, url) = urls.recv().await.unwrap();
-    ms.send(KIND_VIDEO, FLAG_KEY, 0, b"\0\0\0\x01\x65k").await.unwrap();
-    let stop = url.replacen('?', "/cmd?", 1) + "&a=stop";
-    let r = tokio::task::spawn_blocking(move || {
+    let post = |u: String| {
         use std::io::{Read, Write};
-        let rest = stop.strip_prefix("http://").unwrap().to_string();
+        let rest = u.strip_prefix("http://").unwrap().to_string();
         let (host, path) = rest.split_once('/').unwrap();
         let mut c = std::net::TcpStream::connect(host).unwrap();
         write!(c, "POST /{path} HTTP/1.1\r\nHost: {host}\r\nContent-Length: 0\r\n\r\n").unwrap();
         let mut s = String::new();
         let _ = c.read_to_string(&mut s);
         s
-    })
-    .await
-    .unwrap();
+    };
+    let cmd = url.replacen('?', "/cmd?", 1);
+    // Window buttons pressed while big pictures stream in must not break the stream.
+    let presses = tokio::task::spawn_blocking({
+        let c = cmd.clone() + "&a=fullscreen";
+        move || (0..40).map(|_| { std::thread::sleep(Duration::from_millis(1)); post(c.clone()) }).filter(|r| r.starts_with("HTTP/1.1 204")).count()
+    });
+    let big = vec![7u8; 2_000_000];
+    for i in 0..40u64 {
+        let mut d = b"\0\0\0\x01\x41".to_vec();
+        d.extend_from_slice(&big);
+        ms.send(KIND_VIDEO, if i == 0 { FLAG_KEY } else { 0 }, i * 16_000, &d).await.unwrap();
+    }
+    assert_eq!(presses.await.unwrap(), 40);
+    ms.ping().await.unwrap();
+    for _ in 0..40 {
+        assert_eq!(tokio::time::timeout(Duration::from_secs(5), wins.recv()).await.unwrap().unwrap(), "fullscreen");
+    }
+    assert!(ends.try_recv().is_err(), "the stream must still be running");
+    let r = tokio::task::spawn_blocking({ let c = cmd.clone() + "&a=stop"; move || post(c) }).await.unwrap();
     assert!(r.starts_with("HTTP/1.1 204"), "{r}");
     let t0 = std::time::Instant::now();
     while !ms.is_stopped() && t0.elapsed() < Duration::from_secs(5) {
@@ -860,6 +879,10 @@ async fn mirror_streams_to_the_viewer_and_either_side_can_stop() {
     assert!(ms.is_stopped());
     assert_eq!(ends.recv().await.unwrap(), "stopped");
     assert_eq!(nearbox_engine::mirror::hub().active(), 0);
+    // After it ended, the window's Close still reaches the app.
+    let r = tokio::task::spawn_blocking(move || post(cmd + "&a=close")).await.unwrap();
+    assert!(r.starts_with("HTTP/1.1 204"), "{r}");
+    assert_eq!(wins.recv().await.unwrap(), "close");
 }
 
 #[test]

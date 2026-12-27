@@ -79,9 +79,9 @@ About 15 minutes. You need: a Windows 10 (21H2+) or 11 PC, an Android 10+ phone,
 |---|---|---|
 | 31 | Phone: tap **Screen**, pick the PC. Allow sound recording (first time only) and screen sharing. | The PC asks whether to show the phone's screen, with a code. Accept: a window opens with the phone's screen, moving live. |
 | 32 | Play a video or a game on the phone. Click the window once if it shows **Click to turn on sound**. | The picture is smooth and the sound plays on the PC. The top bar shows about 60 fps. Note how far the PC lags behind the phone (tap something and watch). |
-| 33 | Turn the phone sideways while mirroring. | The window's picture turns too (it may black out for a moment). |
+| 33 | Turn the phone sideways while mirroring, then back upright, a few times. | The window's picture turns too (it may black out for a moment) and fills the window each time, upright as well as sideways. |
 | 34 | Press **Stop** on the PC window, then start again and stop from the phone's notification instead. Then start once more and close the PC window. | Each time both sides stop. Started again, a remembered phone opens straight away without asking. |
-| 35 | Double-click the picture (or press F11). | Full screen. Esc goes back. |
+| 35 | Double-click the picture (or press F11), then use the full screen button and **Stop** while a video plays. | Full screen. Esc goes back. The buttons keep working, and the picture keeps moving. After Stop the window closes by itself. |
 | 36 | Mirror over **Connect directly** (PC network or phone hotspot). | Same as 31 and 32. |
 
 ## 7. Connect directly (no shared Wi-Fi)

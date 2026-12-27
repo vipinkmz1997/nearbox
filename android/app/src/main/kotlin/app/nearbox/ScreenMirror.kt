@@ -350,8 +350,20 @@ private class MirrorRun(
         if (vd == null) {
             display = projection.createVirtualDisplay("Nearbox", s.w, s.h, dpi, DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR, surface, null, h)
         } else {
+            // Take the old surface off first: Android works out where the screen goes inside the
+            // picture when a surface is put on, and some phones keep the old placement otherwise
+            // (the screen showed small, in a corner, after turning the phone back).
+            vd.surface = null
             vd.resize(s.w, s.h, dpi)
             vd.surface = surface
+            // Once more when the turn has settled, in case the phone placed it before that.
+            h.postDelayed({
+                if (!stopped.get() && codec === c && display === vd) {
+                    vd.surface = null
+                    vd.surface = surface
+                    requestKey()
+                }
+            }, 500)
         }
         val old = codec
         val oldDrain = drain

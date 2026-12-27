@@ -12,7 +12,7 @@ use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
 use tokio::sync::broadcast;
@@ -61,9 +61,17 @@ struct Stream {
     tx: broadcast::Sender<Arc<Vec<u8>>>,
     info: Arc<Vec<u8>>,
     config: Mutex<Option<Arc<Vec<u8>>>>,
-    /// Commands from the viewer page's buttons.
+    /// "stop" from the viewer page's button, for the connection.
     cmd: tokio::sync::mpsc::UnboundedSender<String>,
+    /// Window commands from the viewer page (full screen, close). They go straight to the app, so the
+    /// window still answers after the stream ended.
+    on_window: Box<dyn Fn(&str) + Send + Sync>,
+    /// When the stream ended. The entry stays a while so its window can still be closed.
+    ended: Mutex<Option<Instant>>,
 }
+
+/// Ended streams are forgotten after this long.
+const KEEP_ENDED: Duration = Duration::from_secs(600);
 
 /// The viewer page, served by the hub (see the module notes).
 const VIEW_HTML: &str = include_str!("../../ui/mirror.html");
@@ -114,7 +122,8 @@ impl Hub {
     }
 
     /// Starts a stream. It ends (and viewers are told) when the returned publisher is dropped.
-    pub fn open(&'static self, transfer_id: &str, info: &serde_json::Value) -> Publisher {
+    /// `on_window` gets the viewer page's window commands (fullscreen, exit-fullscreen, close).
+    pub fn open(&'static self, transfer_id: &str, info: &serde_json::Value, on_window: impl Fn(&str) + Send + Sync + 'static) -> Publisher {
         let (tx, _) = broadcast::channel(512);
         let (cmd, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
         let stream = Arc::new(Stream {
@@ -122,20 +131,24 @@ impl Hub {
             info: encode(KIND_INFO, 0, 0, &serde_json::to_vec(info).unwrap_or_default()),
             config: Mutex::new(None),
             cmd,
+            on_window: Box::new(on_window),
+            ended: Mutex::new(None),
         });
-        self.streams.lock().unwrap().insert(transfer_id.to_string(), stream.clone());
-        Publisher { hub: self, id: transfer_id.to_string(), stream, end: Mutex::new("ended".into()), commands: Mutex::new(Some(cmd_rx)) }
+        let mut m = self.streams.lock().unwrap();
+        m.retain(|_, s| s.ended.lock().unwrap().is_none_or(|t| t.elapsed() < KEEP_ENDED));
+        m.insert(transfer_id.to_string(), stream.clone());
+        drop(m);
+        Publisher { stream, end: Mutex::new("ended".into()), commands: Mutex::new(Some(cmd_rx)) }
     }
 
+    /// Streams still running.
     pub fn active(&self) -> usize {
-        self.streams.lock().unwrap().len()
+        self.streams.lock().unwrap().values().filter(|s| s.ended.lock().unwrap().is_none()).count()
     }
 }
 
 /// Feeds one stream.
 pub struct Publisher {
-    hub: &'static Hub,
-    id: String,
     stream: Arc<Stream>,
     end: Mutex<String>,
     commands: Mutex<Option<tokio::sync::mpsc::UnboundedReceiver<String>>>,
@@ -163,10 +176,8 @@ impl Drop for Publisher {
     fn drop(&mut self) {
         let reason = self.end.lock().unwrap().clone();
         let _ = self.stream.tx.send(encode(KIND_END, 0, 0, &serde_json::to_vec(&serde_json::json!({ "reason": reason })).unwrap_or_default()));
-        let mut m = self.hub.streams.lock().unwrap();
-        if m.get(&self.id).is_some_and(|s| Arc::ptr_eq(s, &self.stream)) {
-            m.remove(&self.id);
-        }
+        // Kept for a while (see `KEEP_ENDED`), so the ended window's buttons still work.
+        *self.stream.ended.lock().unwrap() = Some(Instant::now());
     }
 }
 
@@ -216,13 +227,18 @@ fn serve(hub: &'static Hub, mut c: TcpStream) {
         return not_found(&mut c);
     }
     let Some(stream) = hub.streams.lock().unwrap().get(id).cloned() else { return not_found(&mut c) };
+    let ended = stream.ended.lock().unwrap().is_some();
     match (method, sub) {
-        ("GET", "") => {}
+        ("GET", "") if !ended => {}
         ("GET", "view") => return file(&mut c, "text/html; charset=utf-8", VIEW_HTML),
         ("POST", "cmd") => {
             let a = q("a");
-            if matches!(a, "stop" | "fullscreen" | "exit-fullscreen" | "close") {
-                let _ = stream.cmd.send(a.to_string());
+            match a {
+                "stop" => {
+                    let _ = stream.cmd.send(a.to_string());
+                }
+                "fullscreen" | "exit-fullscreen" | "close" => (stream.on_window)(a),
+                _ => {}
             }
             let _ = write!(c, "HTTP/1.1 204 No Content\r\n{CORS}Content-Length: 0\r\nConnection: close\r\n\r\n");
             return;
@@ -270,32 +286,42 @@ fn serve(hub: &'static Hub, mut c: TcpStream) {
 }
 
 /// Receives a stream after the offer was accepted, until it ends. Returns why it ended.
-/// `on_window` gets the viewer page's window commands (full screen, close).
 pub(crate) async fn receive<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(
     rd: &mut R,
     wr: &mut W,
     control: &Control,
     publisher: &Publisher,
-    on_window: impl Fn(&str),
 ) -> Result<String> {
     let mut buf = vec![0u8; MAX_MEDIA];
     let mut cmds = publisher.commands();
     loop {
-        let frame = tokio::select! {
-            Some(a) = cmds.recv() => {
-                if a == "stop" { control.cancel(false); } else { on_window(&a); }
-                continue;
+        // The read must never be dropped half way (that loses bytes and breaks the stream), so a
+        // command that arrives meanwhile is handled while the same read goes on.
+        let next = {
+            let read = tokio::time::timeout(Duration::from_secs(IDLE_SECS), read_frame(rd, &mut buf));
+            tokio::pin!(read);
+            loop {
+                tokio::select! {
+                    biased;
+                    _ = control.token.cancelled() => break None,
+                    Some(a) = cmds.recv() => {
+                        if a == "stop" {
+                            control.cancel(false);
+                        }
+                    }
+                    f = &mut read => break Some(f),
+                }
             }
-            _ = control.token.cancelled() => {
+        };
+        let frame = match next {
+            None => {
                 let _ = write_msg(wr, &Msg::Cancel { reason: "user".into() }).await;
                 let deadline = tokio::time::Instant::now() + Duration::from_secs(1);
                 while let Ok(Ok(_)) = tokio::time::timeout_at(deadline, read_frame(rd, &mut buf)).await {}
                 return Ok("stopped".into());
             }
-            f = tokio::time::timeout(Duration::from_secs(IDLE_SECS), read_frame(rd, &mut buf)) => match f {
-                Err(_) => return Err(Error::Timeout("the phone's screen")),
-                Ok(r) => r?,
-            },
+            Some(Err(_)) => return Err(Error::Timeout("the phone's screen")),
+            Some(Ok(r)) => r?,
         };
         match frame {
             Frame::Media(n) => {
