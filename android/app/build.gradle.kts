@@ -1,3 +1,6 @@
+import java.net.URI
+import java.security.MessageDigest
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
@@ -83,11 +86,11 @@ val handModel = tasks.register("handModel") {
     doLast {
         val f = out.get().asFile
         val want = "fbc2a30080c3c557093b5ddfc334698132eb341044ccee322ccf8bcf3607cde1"
-        fun sha(b: ByteArray) = java.security.MessageDigest.getInstance("SHA-256").digest(b).joinToString("") { "%02x".format(it) }
+        fun sha(b: ByteArray) = MessageDigest.getInstance("SHA-256").digest(b).joinToString("") { "%02x".format(it) }
         if (f.isFile && sha(f.readBytes()) == want) return@doLast
         f.parentFile.mkdirs()
         val url = "https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task"
-        val bytes = java.net.URI(url).toURL().openStream().use { it.readBytes() }
+        val bytes = URI(url).toURL().openStream().use { input -> input.readBytes() }
         check(sha(bytes) == want) { "hand model download doesn't match its checksum" }
         f.writeBytes(bytes)
     }
