@@ -52,6 +52,12 @@ transfer shows **Reconnecting** and carries on by itself when the other device i
 it stopped, with no new Accept needed. Every file is checked when it arrives, so a resumed file is
 exactly the same as the original. You can also **Pause** and **Resume** from the transfer list.
 
+**Gesture sharing (test build).** Tap **Gesture** on the phone, pick a photo or file, show your open
+hand to the front camera and close it into a fist to grab the file. Toss your fist sideways towards
+the other device and open your hand, or drag the file card to that edge of the screen. The other
+device can also catch it: an open hand to its camera (phone, or a PC with a webcam) or **Catch**.
+Only trusted devices can catch, and nothing is saved there unless the file is sent to them.
+
 **Phone to phone:** two Android phones with Nearbox on the same Wi-Fi can send to each other the
 same way. With no Wi-Fi around, one phone taps **Connect directly → Start a hotspot here** and
 the other scans its code from **Connect directly → Scan a code**. This is the newest part and has

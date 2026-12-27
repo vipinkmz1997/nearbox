@@ -84,6 +84,25 @@ About 15 minutes. You need: a Windows 10 (21H2+) or 11 PC, an Android 10+ phone,
 | 35 | Double-click the picture (or press F11). | Full screen. Esc goes back. |
 | 36 | Mirror over **Connect directly** (PC network or phone hotspot). | Same as 31 and 32. |
 
+## 6b. Gesture sharing (test build from the gesture branch)
+
+Both devices need this test build, the same Wi-Fi, and must already trust each other (send one file
+with **Remember this device** ticked). Keep Nearbox open on both.
+
+| # | Do this | Expect |
+|---|---|---|
+| G1 | Phone: tap **Gesture**, allow the camera, pick a photo. Hold your open hand 20 to 40 cm above the screen, then close it into a fist. | The card says **Holding** with a 10-second countdown. The PC shows "Phone is holding … for you". Nothing new in the PC's Nearbox folder yet. |
+| G2 | Move the fist sideways quickly and open it. | "Sending to PC" with **Undo** for a moment, then the photo arrives on the PC. |
+| G3 | Grab again, then open your hand over the phone without moving it. | "Let go. Nothing was sent." The PC's banner disappears and nothing is saved there. |
+| G4 | Grab and wait 10 seconds. | It lets go by itself; nothing is saved on the PC. |
+| G5 | PC: switch on **Catch with webcam** in the banner (or Settings). Grab on the phone, then show an open hand to the PC's webcam. | The PC catches it and the photo arrives. Windows may ask once to allow the camera. |
+| G6 | Grab, then press **Catch** on the PC instead. | Same as G5, without a webcam. |
+| G7 | Drag the file card on the phone to the screen's left or right edge and let go. | Same as G2. |
+| G8 | Two phones: grab on one, open your hand to the other phone's **Gesture** screen. | The second phone catches it. |
+| G9 | With two devices nearby, tap **Sides** and put one on the left and one on the right. Toss left, then right. | Each toss goes to the device on that side. |
+
+Tracking needs a well-lit room and the hand fully in the front camera's view.
+
 ## 7. Connect directly (no shared Wi-Fi)
 
 These depend on your hardware, so they are the least tested parts.
