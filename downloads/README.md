@@ -1,11 +1,11 @@
 # Latest Nearbox builds
 
-Version 0.5.2. Updated on 2026-12-27 at 08:36 UTC, after all tests passed.
+Version 0.5.3. Updated on 2026-12-27 at 09:17 UTC, after all tests passed.
 
 | File | For | Size | SHA-256 |
 |---|---|---|---|
-| [Nearbox-Setup.exe](Nearbox-Setup.exe) | Windows 10 (21H2+) / 11, 64-bit | 3 MB | `50fdb6b5366db23bc6fe07d392ef49218d420e9cf9db141ac0475e24fdcec9e1` |
-| [Nearbox.apk](Nearbox.apk) | Android 10 and newer | 4 MB | `6904b11e4dfe1b0260fa85ee80df34376a778de75d5f133c2039d001aaf1e306` |
+| [Nearbox-Setup-0.5.3.exe](Nearbox-Setup-0.5.3.exe) | Windows 10 (21H2+) / 11, 64-bit | 3 MB | `9e122f10b0cce212f0728272f2f6066e1b79f32bea38931490ed3604d6172dba` |
+| [Nearbox-0.5.3.apk](Nearbox-0.5.3.apk) | Android 10 and newer | 4 MB | `b7ae4773a0cc44e943b52598a38af81e863a08bf712062c4c1b35644114022b9` |
 
 Open a file above and press the download button. How to install and what to try first:
 [testing guide](../docs/testing-guide.md).
