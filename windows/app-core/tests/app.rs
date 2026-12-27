@@ -409,7 +409,7 @@ async fn mirror_asks_once_then_remembered_phone_opens_the_viewer() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn gesture_catch_on_the_pc() {
     use nearbox_engine::{identity::Identity, items, sender, Control, DevType, Event, LocalInfo, Outcome};
-    let (b, _ui, tb) = app("Catcher PC", 0, 54230).await;
+    let (b, _ui, tb) = app("Catcher PC", 0, 54270).await;
     let addr: std::net::SocketAddr = format!("127.0.0.1:{}", b.receive_port()).parse().unwrap();
     let phone = Identity::generate().unwrap();
     let local = LocalInfo { name: "Phone".into(), dev: DevType::Android, gesture: true, ..Default::default() };
