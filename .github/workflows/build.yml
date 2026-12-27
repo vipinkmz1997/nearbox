@@ -222,7 +222,8 @@ jobs:
           print('::notice title=android e2e::' + t[-3800:].replace('%','%25').replace('\r','').replace('\n','%0A'))
           PY
       - name: Publish screenshots to the android-preview branch
-        if: always() && github.event_name == 'push'
+        # Only main's screenshots; a feature branch must not replace them.
+        if: always() && github.event_name == 'push' && github.ref == 'refs/heads/main'
         run: |
           [ -d /tmp/ashots ] || exit 0
           cd /tmp/ashots
