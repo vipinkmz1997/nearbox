@@ -1,14 +1,18 @@
 // Nearbox for Windows: shows a phone's mirrored screen.
-// The stream comes from the app on this PC (http://127.0.0.1) as length-prefixed packets:
+// This page is served by the app's local stream server (http://127.0.0.1/m/<id>/view?k=<key>), and
+// reads the stream from the same address (/m/<id>?k=<key>) as length-prefixed packets:
 // u32 length | kind u8 | flags u8 | pts u64 (microseconds) | data.
 // Kinds: 0 info (JSON), 1 H.264 parameter sets, 2 H.264 picture (flag 1 = key frame),
 // 3 PCM sound (s16le, interleaved), 4 end (JSON).
 "use strict";
 
 const $ = (id) => document.getElementById(id);
-const cfg = window.__NB_MIRROR || Object.fromEntries(new URLSearchParams(location.search));
-const T = window.__TAURI__;
-const invoke = (cmd, args) => (T ? T.core.invoke(cmd, args || {}) : Promise.resolve());
+const query = new URLSearchParams(location.search);
+const streamId = (location.pathname.match(/^\/m\/([0-9a-f]+)\//) || [])[1] || "";
+const key = query.get("k") || "";
+const cfg = { id: streamId, u: `/m/${streamId}?k=${key}`, n: query.get("n") || "" };
+/** Window buttons go back to the app on this PC: stop, fullscreen, exit-fullscreen, close. */
+const command = (a) => fetch(`/m/${streamId}/cmd?k=${key}&a=${a}`, { method: "POST" }).catch(() => {});
 
 const SOUND_ON = '<svg viewBox="0 0 24 24"><path d="M11 5 6 9H3v6h3l5 4V5Z"/><path d="M15.5 8.5a5 5 0 0 1 0 7M18.5 5.5a9 9 0 0 1 0 13"/></svg>';
 const SOUND_OFF = '<svg viewBox="0 0 24 24"><path d="M11 5 6 9H3v6h3l5 4V5Z"/><path d="m16 9 5 6M21 9l-5 6"/></svg>';
@@ -196,8 +200,17 @@ function toggleSound() {
 
 let frames = 0;
 let bytes = 0;
+let total = 0;
+const t0 = Date.now();
 setInterval(() => {
   if (ended) return;
+  // While nothing is shown yet, say what is (or isn't) arriving, so a problem can be told apart.
+  if (!stats.decoded && !$("center").classList.contains("hidden") && $("spinner") && !$("spinner").classList.contains("hidden")) {
+    const s = (Date.now() - t0) / 1000;
+    $("sub").textContent = !total ? (s > 4 ? "Nothing has arrived from the phone yet. Check that it shows “Showing your screen”." : "")
+      : stats.codec ? `${(total / 1e6).toFixed(1)} MB arrived, waiting for the first full picture (${stats.stage})…`
+      : `${(total / 1e6).toFixed(1)} MB arrived, ${stats.config ? "starting the video decoder…" : "no picture settings from the phone yet…"}`;
+  }
   const mbps = (bytes * 8) / 1e6;
   $("stat").textContent = stats.decoded ? `${frames} fps · ${mbps.toFixed(1)} Mbps` : "";
   frames = 0;
@@ -207,6 +220,7 @@ setInterval(() => {
 function handle(kind, flags, pts, data) {
   stats.packets++;
   bytes += data.length;
+  total += data.length;
   if (kind === 0) {
     try { info = Object.assign(info, JSON.parse(new TextDecoder().decode(data))); } catch (_) {}
     if (info.name) { $("name").textContent = info.name; document.title = info.name + " · Nearbox"; }
@@ -238,10 +252,10 @@ function finish(reason) {
   soundButtons();
   const byPhone = reason === "finished" || reason === "stopped on the phone";
   const byPc = reason === "stopped";
-  const close = { label: "Close", run: () => invoke("mirror_window", { action: "close" }) };
+  const close = { label: "Close", run: () => command("close") };
   if (byPhone || byPc) {
     center(byPc ? "You stopped mirroring" : "The phone stopped mirroring", "This window closes by itself.", close);
-    setTimeout(() => invoke("mirror_window", { action: "close" }), 3500);
+    setTimeout(() => command("close"), 3500);
   } else {
     center("The phone's screen stopped coming through", reason === "connection lost" ? "The Wi-Fi connection dropped. Start mirroring again on the phone." : reason, close);
   }
@@ -301,15 +315,15 @@ async function run() {
 
 $("soundBtn").onclick = toggleSound;
 $("soundHint").onclick = () => { if (actx) actx.resume(); };
-$("fullBtn").onclick = () => invoke("mirror_window", { action: "fullscreen" });
-canvas.ondblclick = () => invoke("mirror_window", { action: "fullscreen" });
+$("fullBtn").onclick = () => command("fullscreen");
+canvas.ondblclick = () => command("fullscreen");
 $("stopBtn").onclick = () => {
-  invoke("mirror_stop", { id: cfg.id });
+  command("stop");
   finish("stopped");
 };
 document.addEventListener("keydown", (e) => {
-  if (e.key === "F11") { e.preventDefault(); invoke("mirror_window", { action: "fullscreen" }); }
-  if (e.key === "Escape") invoke("mirror_window", { action: "exit-fullscreen" });
+  if (e.key === "F11") { e.preventDefault(); command("fullscreen"); }
+  if (e.key === "Escape") command("exit-fullscreen");
 });
 // Any click counts as permission to play sound.
 document.addEventListener("pointerdown", () => { if (actx && !muted && actx.state !== "running") actx.resume(); });

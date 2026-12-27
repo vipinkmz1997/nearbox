@@ -32,6 +32,8 @@ pub trait Ui: Send + Sync + 'static {
     fn notify_chat(&self, _from: &str, _text: &str) {}
     /// A phone started mirroring its screen: open a viewer window that reads `url`.
     fn open_mirror(&self, _id: &str, _name: &str, _url: &str, _w: u32, _h: u32) {}
+    /// The viewer page asked for full screen (`fullscreen`, `exit-fullscreen`) or to `close` its window.
+    fn mirror_window(&self, _id: &str, _action: &str) {}
 }
 
 /// Longest text kept in the history list.
@@ -1665,7 +1667,7 @@ async fn pump(app: Arc<App>, mut rx: mpsc::UnboundedReceiver<Event>) {
                 }
             }
             Event::Finished(rep) => app.finish(rep),
-            Event::MirrorStarted { transfer_id, peer, info, url } => {
+            Event::MirrorStarted { transfer_id, peer, info, view: url, .. } => {
                 let v = json!({
                     "id": transfer_id, "peer_id": peer.id, "peer_name": peer.name, "w": info.w, "h": info.h,
                     "audio": info.audio, "url": url, "started_ms": now_ms(),
@@ -1678,6 +1680,7 @@ async fn pump(app: Arc<App>, mut rx: mpsc::UnboundedReceiver<Event>) {
                 app.ui.open_mirror(&transfer_id, &peer.name, &url, info.w, info.h);
                 app.push("mirror");
             }
+            Event::MirrorWindow { transfer_id, action } => app.ui.mirror_window(&transfer_id, &action),
             Event::MirrorEnded { transfer_id, peer, reason, elapsed_ms } => {
                 log::info!("mirroring from {} ended after {} s: {reason}", peer.name, elapsed_ms / 1000);
                 app.inner.lock().unwrap().mirrors.remove(&transfer_id);

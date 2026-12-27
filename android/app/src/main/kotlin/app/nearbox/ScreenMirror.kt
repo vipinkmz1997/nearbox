@@ -51,6 +51,9 @@ data class MirrorUi(
     val sas: String? = null,
     val audio: Boolean = false,
     val size: String = "",
+    /** Pictures sent so far (shown so a stuck stream can be told apart from a stuck PC). */
+    val sent: Long = 0,
+    val dropped: Long = 0,
 )
 
 /**
@@ -240,6 +243,16 @@ private class MirrorRun(
             svc.getSystemService(DisplayManager::class.java).registerDisplayListener(displayListener, h)
             engine.mirror.value = MirrorUi(pcName, "live", audio = rec != null, size = first.toString())
             svc.update("Showing your screen on $pcName", if (rec != null) "With sound. Tap Stop to end." else "Tap Stop to end.")
+            h.postDelayed(counter, 1000)
+        }
+    }
+
+    private val counter = object : Runnable {
+        override fun run() {
+            val s = session ?: return
+            if (stopped.get()) return
+            engine.mirror.value = engine.mirror.value?.copy(sent = s.sentPictures, dropped = s.queue.dropped)
+            h.postDelayed(this, 1000)
         }
     }
 

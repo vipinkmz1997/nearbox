@@ -796,6 +796,25 @@ async fn mirror_streams_to_the_viewer_and_either_side_can_stop() {
     let mut ms = MirrorSender::connect(&phone_id, &phone, addr, Some(&id.device_id), &tid, offer.clone(), None, &Control::new()).await.unwrap();
     let (got_tid, url) = urls.recv().await.unwrap();
     assert_eq!(got_tid, tid);
+    // The viewer page and its script come from the same local address as the stream.
+    let get = |u: String| {
+        use std::io::{Read, Write};
+        let rest = u.strip_prefix("http://").unwrap().to_string();
+        let (host, path) = rest.split_once('/').unwrap();
+        let mut c = std::net::TcpStream::connect(host).unwrap();
+        write!(c, "GET /{path} HTTP/1.1\r\nHost: {host}\r\n\r\n").unwrap();
+        let mut s = String::new();
+        let _ = c.read_to_string(&mut s);
+        s
+    };
+    let view = url.replacen('?', "/view?", 1);
+    let page = tokio::task::spawn_blocking({ let v = view.clone(); move || get(v) }).await.unwrap();
+    assert!(page.starts_with("HTTP/1.1 200") && page.contains("/mirror.js"), "{page}");
+    let host = url.split('/').nth(2).unwrap().to_string();
+    let js = tokio::task::spawn_blocking(move || get(format!("http://{host}/mirror.js"))).await.unwrap();
+    assert!(js.starts_with("HTTP/1.1 200") && js.contains("VideoDecoder"));
+    let wrong = tokio::task::spawn_blocking(move || get(view.replace("?k=", "?k=0"))).await.unwrap();
+    assert!(wrong.starts_with("HTTP/1.1 404"));
     ms.send(KIND_CONFIG, 0, 0, b"\0\0\0\x01\x67cfg").await.unwrap();
     ms.send(KIND_VIDEO, FLAG_KEY, 0, b"\0\0\0\x01\x65key0").await.unwrap();
     ms.send(KIND_VIDEO, 0, 33_000, b"\0\0\0\x01\x41p1").await.unwrap();
@@ -815,12 +834,25 @@ async fn mirror_streams_to_the_viewer_and_either_side_can_stop() {
     assert_eq!(got[2].1, FLAG_KEY);
     assert_eq!(ends.recv().await.unwrap(), "finished");
 
-    // The PC stops it: the phone notices.
+    // The PC stops it (the window's Stop button posts to the stream server): the phone notices.
     let tid = sender::new_transfer_id();
     let mut ms = MirrorSender::connect(&phone_id, &phone, addr, Some(&id.device_id), &tid, offer, None, &Control::new()).await.unwrap();
-    let _ = urls.recv().await.unwrap();
+    let (_, url) = urls.recv().await.unwrap();
     ms.send(KIND_VIDEO, FLAG_KEY, 0, b"\0\0\0\x01\x65k").await.unwrap();
-    assert!(controls.cancel(&tid, false));
+    let stop = url.replacen('?', "/cmd?", 1) + "&a=stop";
+    let r = tokio::task::spawn_blocking(move || {
+        use std::io::{Read, Write};
+        let rest = stop.strip_prefix("http://").unwrap().to_string();
+        let (host, path) = rest.split_once('/').unwrap();
+        let mut c = std::net::TcpStream::connect(host).unwrap();
+        write!(c, "POST /{path} HTTP/1.1\r\nHost: {host}\r\nContent-Length: 0\r\n\r\n").unwrap();
+        let mut s = String::new();
+        let _ = c.read_to_string(&mut s);
+        s
+    })
+    .await
+    .unwrap();
+    assert!(r.starts_with("HTTP/1.1 204"), "{r}");
     let t0 = std::time::Instant::now();
     while !ms.is_stopped() && t0.elapsed() < Duration::from_secs(5) {
         tokio::time::sleep(Duration::from_millis(20)).await;

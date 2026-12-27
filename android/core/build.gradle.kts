@@ -4,7 +4,7 @@ plugins {
 }
 
 group = "app.nearbox"
-version = "0.5.1"
+version = "0.5.2"
 
 repositories { mavenCentral() }
 

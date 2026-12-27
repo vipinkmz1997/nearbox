@@ -2,8 +2,11 @@
 //!
 //! The phone connects like a sender, pairs as usual and offers `mirror` instead of files. After the
 //! PC accepts, the phone sends media frames (`frame::T_MEDIA`): H.264 in Annex B form and PCM sound.
-//! The PC hands every frame to the [`Hub`], a tiny web server on `127.0.0.1` that the viewer
-//! window reads as one long response (`GET /m/<transfer id>?k=<key>`). Nothing is stored.
+//! The PC hands every frame to the [`Hub`], a tiny web server on `127.0.0.1`. It serves the viewer
+//! page itself (`/m/<id>/view?k=<key>`), so the page reads the stream (`/m/<id>?k=<key>`) from its own
+//! origin: browsers hold back or block requests from an app's own pages to local addresses. The
+//! page's buttons post commands back (`/m/<id>/cmd?k=<key>&a=stop|fullscreen|exit-fullscreen|close`).
+//! Nothing is stored.
 
 use std::collections::HashMap;
 use std::io::{Read, Write};
@@ -58,7 +61,16 @@ struct Stream {
     tx: broadcast::Sender<Arc<Vec<u8>>>,
     info: Arc<Vec<u8>>,
     config: Mutex<Option<Arc<Vec<u8>>>>,
+    /// Commands from the viewer page's buttons.
+    cmd: tokio::sync::mpsc::UnboundedSender<String>,
 }
+
+/// The viewer page, served by the hub (see the module notes).
+const VIEW_HTML: &str = include_str!("../../ui/mirror.html");
+const VIEW_JS: &str = include_str!("../../ui/mirror.js");
+const VIEW_CSS: &str = include_str!("../../ui/mirror.css");
+/// Tried first, so the viewer page keeps the same origin (and its sound setting) between runs.
+pub const HUB_PORT: u16 = 53873;
 
 /// Hands mirrored screens to viewer windows on this PC.
 pub struct Hub {
@@ -71,7 +83,7 @@ pub struct Hub {
 pub fn hub() -> &'static Hub {
     static HUB: OnceLock<&'static Hub> = OnceLock::new();
     HUB.get_or_init(|| {
-        let listener = TcpListener::bind(("127.0.0.1", 0)).ok();
+        let listener = TcpListener::bind(("127.0.0.1", HUB_PORT)).or_else(|_| TcpListener::bind(("127.0.0.1", 0))).ok();
         let port = listener.as_ref().and_then(|l| l.local_addr().ok()).map(|a| a.port()).unwrap_or(0);
         let hub: &'static Hub = Box::leak(Box::new(Hub { port, key: crate::crypto::random_hex(16), streams: Mutex::new(HashMap::new()) }));
         if let Some(l) = listener {
@@ -91,21 +103,28 @@ pub fn hub() -> &'static Hub {
 }
 
 impl Hub {
-    /// Address the viewer reads the stream from.
+    /// Address of the raw stream.
     pub fn url(&self, transfer_id: &str) -> String {
         format!("http://127.0.0.1:{}/m/{}?k={}", self.port, transfer_id, self.key)
+    }
+
+    /// Address of the viewer page for a stream.
+    pub fn view_url(&self, transfer_id: &str) -> String {
+        format!("http://127.0.0.1:{}/m/{}/view?k={}", self.port, transfer_id, self.key)
     }
 
     /// Starts a stream. It ends (and viewers are told) when the returned publisher is dropped.
     pub fn open(&'static self, transfer_id: &str, info: &serde_json::Value) -> Publisher {
         let (tx, _) = broadcast::channel(512);
+        let (cmd, cmd_rx) = tokio::sync::mpsc::unbounded_channel();
         let stream = Arc::new(Stream {
             tx,
             info: encode(KIND_INFO, 0, 0, &serde_json::to_vec(info).unwrap_or_default()),
             config: Mutex::new(None),
+            cmd,
         });
         self.streams.lock().unwrap().insert(transfer_id.to_string(), stream.clone());
-        Publisher { hub: self, id: transfer_id.to_string(), stream, end: Mutex::new("ended".into()) }
+        Publisher { hub: self, id: transfer_id.to_string(), stream, end: Mutex::new("ended".into()), commands: Mutex::new(Some(cmd_rx)) }
     }
 
     pub fn active(&self) -> usize {
@@ -119,9 +138,14 @@ pub struct Publisher {
     id: String,
     stream: Arc<Stream>,
     end: Mutex<String>,
+    commands: Mutex<Option<tokio::sync::mpsc::UnboundedReceiver<String>>>,
 }
 
 impl Publisher {
+    /// Commands from the viewer page (taken once).
+    pub fn commands(&self) -> tokio::sync::mpsc::UnboundedReceiver<String> {
+        self.commands.lock().unwrap().take().unwrap_or_else(|| tokio::sync::mpsc::unbounded_channel().1)
+    }
     pub fn push(&self, kind: u8, flags: u8, pts: u64, data: &[u8]) {
         let p = encode(kind, flags, pts, data);
         if kind == KIND_CONFIG {
@@ -146,7 +170,12 @@ impl Drop for Publisher {
     }
 }
 
-const CORS: &str = "Access-Control-Allow-Origin: *\r\nAccess-Control-Allow-Private-Network: true\r\nAccess-Control-Allow-Methods: GET\r\n";
+const CORS: &str = "Access-Control-Allow-Origin: *\r\nAccess-Control-Allow-Private-Network: true\r\nAccess-Control-Allow-Methods: GET, POST\r\n";
+
+fn file(c: &mut TcpStream, ctype: &str, body: &str) {
+    let csp = "Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data:\r\n";
+    let _ = write!(c, "HTTP/1.1 200 OK\r\nContent-Type: {ctype}\r\nCache-Control: no-store\r\n{csp}Content-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+}
 
 /// One viewer connection: answers with the stream until it ends or the viewer goes away.
 fn serve(hub: &'static Hub, mut c: TcpStream) {
@@ -175,12 +204,31 @@ fn serve(hub: &'static Hub, mut c: TcpStream) {
         let _ = write!(c, "HTTP/1.1 404 Not Found\r\n{CORS}Content-Length: 0\r\nConnection: close\r\n\r\n");
     };
     let (path, query) = target.split_once('?').unwrap_or((target, ""));
-    let key = query.split('&').find_map(|kv| kv.strip_prefix("k=")).unwrap_or("");
-    let Some(id) = path.strip_prefix("/m/") else { return not_found(&mut c) };
-    if method != "GET" || !crate::crypto::eq_hex(key, &hub.key) {
+    let q = |name: &str| query.split('&').find_map(|kv| kv.strip_prefix(name).and_then(|v| v.strip_prefix('='))).unwrap_or("");
+    match (method, path) {
+        ("GET", "/mirror.js") => return file(&mut c, "text/javascript; charset=utf-8", VIEW_JS),
+        ("GET", "/mirror.css") => return file(&mut c, "text/css; charset=utf-8", VIEW_CSS),
+        _ => {}
+    }
+    let Some(rest) = path.strip_prefix("/m/") else { return not_found(&mut c) };
+    let (id, sub) = rest.split_once('/').unwrap_or((rest, ""));
+    if !crate::crypto::eq_hex(q("k"), &hub.key) {
         return not_found(&mut c);
     }
     let Some(stream) = hub.streams.lock().unwrap().get(id).cloned() else { return not_found(&mut c) };
+    match (method, sub) {
+        ("GET", "") => {}
+        ("GET", "view") => return file(&mut c, "text/html; charset=utf-8", VIEW_HTML),
+        ("POST", "cmd") => {
+            let a = q("a");
+            if matches!(a, "stop" | "fullscreen" | "exit-fullscreen" | "close") {
+                let _ = stream.cmd.send(a.to_string());
+            }
+            let _ = write!(c, "HTTP/1.1 204 No Content\r\n{CORS}Content-Length: 0\r\nConnection: close\r\n\r\n");
+            return;
+        }
+        _ => return not_found(&mut c),
+    }
     // Subscribe before reading the parameter sets, so nothing between them is missed.
     let mut rx = stream.tx.subscribe();
     let info = stream.info.clone();
@@ -221,10 +269,22 @@ fn serve(hub: &'static Hub, mut c: TcpStream) {
 }
 
 /// Receives a stream after the offer was accepted, until it ends. Returns why it ended.
-pub(crate) async fn receive<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(rd: &mut R, wr: &mut W, control: &Control, publisher: &Publisher) -> Result<String> {
+/// `on_window` gets the viewer page's window commands (full screen, close).
+pub(crate) async fn receive<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(
+    rd: &mut R,
+    wr: &mut W,
+    control: &Control,
+    publisher: &Publisher,
+    on_window: impl Fn(&str),
+) -> Result<String> {
     let mut buf = vec![0u8; MAX_MEDIA];
+    let mut cmds = publisher.commands();
     loop {
         let frame = tokio::select! {
+            Some(a) = cmds.recv() => {
+                if a == "stop" { control.cancel(false); } else { on_window(&a); }
+                continue;
+            }
             _ = control.token.cancelled() => {
                 let _ = write_msg(wr, &Msg::Cancel { reason: "user".into() }).await;
                 let deadline = tokio::time::Instant::now() + Duration::from_secs(1);

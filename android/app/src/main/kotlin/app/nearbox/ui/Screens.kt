@@ -571,7 +571,8 @@ private fun MirrorCard(m: MirrorUi, onStop: () -> Unit) {
                 )
                 Text(
                     when (m.status) {
-                        "live" -> if (m.audio) "With sound. Some apps don't allow their sound to be shared." else "Without sound. Allow Nearbox to record audio in Android's settings to add it."
+                        "live" -> (if (m.audio) "With sound. " else "Without sound (allow Nearbox to record audio in Android's settings to add it). ") +
+                            (if (m.sent == 0L) "No pictures sent yet." else "${m.sent} pictures sent" + (if (m.dropped > 0) ", ${m.dropped} skipped for Wi-Fi." else "."))
                         "waiting" -> "Check the code ${Format.code(m.sas)} matches the one on the PC"
                         else -> "Starting the screen…"
                     },

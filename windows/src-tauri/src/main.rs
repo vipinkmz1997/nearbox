@@ -40,9 +40,14 @@ impl Ui for TauriUi {
     fn open_mirror(&self, id: &str, name: &str, url: &str, w: u32, h: u32) {
         let app = self.0.clone();
         let label = format!("mirror-{id}");
-        let init = format!("window.__NB_MIRROR = {};", json!({ "id": id, "u": url, "n": name }));
         let title = format!("{name} · Nearbox");
         let (w, h) = (w.max(1) as f64, h.max(1) as f64);
+        // The page comes from Nearbox's own local stream server (127.0.0.1), so it reads the stream
+        // from its own address. Only that page, with its random key, is ever opened here.
+        let Ok(url) = url.parse::<tauri::Url>() else { return };
+        if url.host_str() != Some("127.0.0.1") {
+            return;
+        }
         tauri::async_runtime::spawn(async move {
             if app.get_webview_window(&label).is_some() {
                 return;
@@ -55,9 +60,8 @@ impl Ui for TauriUi {
                 max_h = s.height * 0.85;
             }
             let scale = (max_w / w).min(max_h / h).min(1.0);
-            let built = tauri::WebviewWindowBuilder::new(&app, &label, tauri::WebviewUrl::App("mirror.html".into()))
+            let built = tauri::WebviewWindowBuilder::new(&app, &label, tauri::WebviewUrl::External(url))
                 .title(title)
-                .initialization_script(&init)
                 .inner_size((w * scale).max(320.0), (h * scale).max(320.0))
                 .min_inner_size(240.0, 240.0)
                 .center()
@@ -67,6 +71,22 @@ impl Ui for TauriUi {
                 log::warn!("can't open the mirroring window: {e}");
             }
         });
+    }
+    fn mirror_window(&self, id: &str, action: &str) {
+        let Some(w) = self.0.get_webview_window(&format!("mirror-{id}")) else { return };
+        match action {
+            "fullscreen" => {
+                let on = w.is_fullscreen().unwrap_or(false);
+                let _ = w.set_fullscreen(!on);
+            }
+            "exit-fullscreen" => {
+                let _ = w.set_fullscreen(false);
+            }
+            "close" => {
+                let _ = w.close();
+            }
+            _ => {}
+        }
     }
 }
 
@@ -264,23 +284,6 @@ async fn mirror_stop(st: State<'_, AppState>, id: String) -> Res<bool> {
     Ok(st.app.mirror_stop(&id))
 }
 
-/// Full screen and close for a mirroring window (the window that calls it).
-#[tauri::command]
-async fn mirror_window(window: tauri::WebviewWindow, action: String) -> Res<()> {
-    if !window.label().starts_with("mirror-") {
-        return Err("not a mirroring window".into());
-    }
-    match action.as_str() {
-        "fullscreen" => {
-            let on = window.is_fullscreen().unwrap_or(false);
-            window.set_fullscreen(!on).map_err(|e| e.to_string())
-        }
-        "exit-fullscreen" => window.set_fullscreen(false).map_err(|e| e.to_string()),
-        "close" => window.close().map_err(|e| e.to_string()),
-        _ => Err("unknown action".into()),
-    }
-}
-
 #[tauri::command]
 async fn cancel(st: State<'_, AppState>, id: String, pause: bool) -> Res<bool> {
     Ok(st.app.cancel(&id, pause))
@@ -466,8 +469,7 @@ fn main() {
             room_stop,
             room_info,
             open_link,
-            mirror_stop,
-            mirror_window
+            mirror_stop
         ])
         .run(tauri::generate_context!())
         .expect("error while running Nearbox");

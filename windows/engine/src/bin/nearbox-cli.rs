@@ -72,8 +72,8 @@ async fn main() {
                         }
                     }
                     Event::OfferWithdrawn { transfer_id } => out(json!({"event":"withdrawn","id":transfer_id})),
-                    Event::MirrorStarted { transfer_id, peer, info, url } => {
-                        out(json!({"event":"mirror-started","id":transfer_id,"from":peer,"info":info,"url":url}));
+                    Event::MirrorStarted { transfer_id, peer, info, url, view } => {
+                        out(json!({"event":"mirror-started","id":transfer_id,"from":peer,"info":info,"url":url,"view":view}));
                         if let Some(secs) = arg(&args, "--stop-mirror-after").and_then(|v| v.parse::<u64>().ok()) {
                             let (c, id) = (controls.clone(), transfer_id.clone());
                             tokio::spawn(async move {

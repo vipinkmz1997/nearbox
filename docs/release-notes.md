@@ -1,4 +1,6 @@
-Nearbox 0.5.1
+Nearbox 0.5.2
+
+Fixed in 0.5.2: the phone's screen could stay on "Waiting for the phone's screen" in the PC window. The window and the phone now also show what is arriving.
 
 Fixed in 0.5.1: the Nearbox logo could show as a blank icon on the Windows taskbar after updating.
 

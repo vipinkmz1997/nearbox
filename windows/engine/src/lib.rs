@@ -195,10 +195,12 @@ pub enum Event {
     Started { transfer_id: String, peer: PeerInfo, direction: Direction, bytes_total: u64, files_total: usize },
     Progress(Progress),
     Finished(TransferReport),
-    /// Receiver side: a mirrored screen is streaming; the viewer reads it from `url`.
-    MirrorStarted { transfer_id: String, peer: PeerInfo, info: messages::MirrorOffer, url: String },
+    /// Receiver side: a mirrored screen is streaming: `view` is its viewer page, `url` the raw stream.
+    MirrorStarted { transfer_id: String, peer: PeerInfo, info: messages::MirrorOffer, url: String, view: String },
     /// Receiver side: the mirrored screen stopped.
     MirrorEnded { transfer_id: String, peer: PeerInfo, reason: String, elapsed_ms: u64 },
+    /// Receiver side: the viewer page asked its window to go full screen or close.
+    MirrorWindow { transfer_id: String, action: String },
 }
 
 pub type EventTx = tokio::sync::mpsc::UnboundedSender<Event>;
