@@ -12,6 +12,10 @@
 -keep class * implements com.google.mediapipe.framework.PacketWithHeaderCallback { *; }
 -keep class com.google.protobuf.** { *; }
 -keep class com.google.android.datatransport.** { *; }
+# MediaPipe logs with Flogger, which finds its backend by class name. With Flogger renamed, MediaPipe's
+# Graph class fails to load ("NoClassDefFoundError: com.google.mediapipe.framework.Graph").
+-keep class com.google.common.flogger.** { *; }
+-dontwarn com.google.common.flogger.**
 -dontwarn com.google.mediapipe.**
 -dontwarn com.google.protobuf.**
 -dontwarn com.google.auto.value.**
