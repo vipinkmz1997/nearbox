@@ -2150,6 +2150,7 @@ version = "0.5.2"
 dependencies = [
  "log",
  "nearbox-app",
+ "ring",
  "serde_json",
  "tauri",
  "tauri-build",

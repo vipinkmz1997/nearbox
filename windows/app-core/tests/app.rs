@@ -403,3 +403,70 @@ async fn mirror_asks_once_then_remembered_phone_opens_the_viewer() {
     // Mirroring leaves no history lines.
     assert!(pc.snapshot()["history"].as_array().unwrap().is_empty());
 }
+
+/// Gesture sharing on the PC: only trusted devices, the copy stays hidden while held, the PC's catch
+/// (webcam palm or Catch button) gets it, and a grab that is let go leaves no trace.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn gesture_catch_on_the_pc() {
+    use nearbox_engine::{identity::Identity, items, sender, Control, DevType, Event, LocalInfo, Outcome};
+    let (b, _ui, tb) = app("Catcher PC", 0, 54230).await;
+    let addr: std::net::SocketAddr = format!("127.0.0.1:{}", b.receive_port()).parse().unwrap();
+    let phone = Identity::generate().unwrap();
+    let local = LocalInfo { name: "Phone".into(), dev: DevType::Android, gesture: true, ..Default::default() };
+    let src = tempfile::tempdir().unwrap();
+    std::fs::write(src.path().join("photo.jpg"), vec![3u8; 2_000_000]).unwrap();
+    let req = |grab: Option<&str>| sender::SendRequest {
+        addr,
+        expected_id: None,
+        qr_token: None,
+        transfer_id: sender::new_transfer_id(),
+        files: items::collect(&[src.path().join("photo.jpg")]).unwrap().files,
+        empty_dirs: vec![],
+        text: None,
+        sync: None,
+        chat: false,
+        gesture: grab.map(String::from),
+    };
+    // Not trusted yet: declined, nothing is held.
+    let rep = sender::send(&phone, &local, req(Some("00112233aabbccdd")), None, Control::new()).await;
+    assert!(matches!(rep.outcome, Outcome::Declined(_)), "{:?}", rep.outcome);
+    // Trust the phone with one ordinary send ("Remember this device").
+    let r = req(None);
+    let tid = r.transfer_id.clone();
+    let (b2, local2) = (b.clone(), local.clone());
+    let accept = tokio::spawn(async move {
+        assert!(wait_for(|| !b2.snapshot()["offers"].as_array().unwrap().is_empty(), 10).await);
+        b2.respond(&tid, true, true);
+    });
+    let rep = sender::send(&phone, &local2, r, None, Control::new()).await;
+    accept.await.unwrap();
+    assert!(matches!(rep.outcome, Outcome::Completed), "{:?}", rep.outcome);
+    assert!(wait_for(|| b.snapshot()["history"].as_array().unwrap().len() == 1, 5).await);
+    let history_before = 1;
+
+    // Held: shown on the PC, nothing saved yet; the PC catches it, then it's saved.
+    let control = Control::new();
+    let (etx, mut erx) = tokio::sync::mpsc::unbounded_channel();
+    let c = control.clone();
+    tokio::spawn(async move {
+        while let Some(e) = erx.recv().await {
+            if let Event::GestureClaim { .. } = e {
+                c.release();
+            }
+        }
+    });
+    let local3 = local.clone();
+    let r = req(Some("00112233aabbccdd"));
+    let send = async move { sender::send(&phone, &local3, r, Some(etx), control).await };
+    let h = tokio::spawn(send);
+    assert!(wait_for(|| !b.snapshot()["held"].as_array().unwrap().is_empty(), 10).await, "nothing held: {}", b.snapshot()["held"]);
+    assert_eq!(b.snapshot()["held"][0]["peer_name"], "Phone");
+    assert!(!tb.path().join("Nearbox/photo (1).jpg").exists());
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(b.gesture_claim(None));
+    let rep = tokio::time::timeout(Duration::from_secs(20), h).await.unwrap().unwrap();
+    assert!(matches!(rep.outcome, Outcome::Completed), "{:?}", rep.outcome);
+    assert!(wait_for(|| b.snapshot()["history"].as_array().unwrap().len() == history_before + 1, 5).await);
+    assert!(tb.path().join("Nearbox/photo (1).jpg").exists());
+    assert!(wait_for(|| b.snapshot()["held"].as_array().unwrap().is_empty(), 5).await);
+}

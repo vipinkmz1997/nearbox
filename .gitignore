@@ -9,3 +9,4 @@ node_modules/
 windows/src-tauri/gen/
 *.keystore
 *.jks
+windows/ui/vendor/

@@ -284,6 +284,12 @@ async fn mirror_stop(st: State<'_, AppState>, id: String) -> Res<bool> {
     Ok(st.app.mirror_stop(&id))
 }
 
+/// Gesture sharing: catch a file a trusted device is holding (webcam palm or the Catch button).
+#[tauri::command]
+async fn gesture_claim(st: State<'_, AppState>, id: Option<String>) -> Res<bool> {
+    Ok(st.app.gesture_claim(id.as_deref()))
+}
+
 #[tauri::command]
 async fn cancel(st: State<'_, AppState>, id: String, pause: bool) -> Res<bool> {
     Ok(st.app.cancel(&id, pause))
@@ -446,6 +452,7 @@ fn main() {
             resume,
             add_manual,
             update_settings,
+            gesture_claim,
             forget,
             clear_history,
             open_path,

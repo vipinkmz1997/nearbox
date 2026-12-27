@@ -55,6 +55,8 @@ data class Device(
     val room: app.nearbox.core.RoomAd? = null,
     /** Unread chat messages from this device. */
     val unread: Int = 0,
+    /** The device can catch files by gesture. */
+    val gesture: Boolean = false,
 ) {
     val receiving: Boolean get() = port > 0
 }
@@ -104,6 +106,32 @@ data class SyncUi(
     val synced: Int = 0,
     val error: String? = null,
 )
+
+/** Gesture sharing: one device a held file is being copied to early. */
+data class GestureTarget(val transferId: String, val deviceId: String, val name: String, val dev: DevType)
+
+/** Gesture sharing, this phone holding a file it grabbed. */
+data class GestureUi(
+    val grab: String,
+    val names: List<String>,
+    val count: Int,
+    val bytes: Long,
+    val targets: List<GestureTarget>,
+    /** holding | aiming (about to send, can still undo) | sending | sent | cancelled | failed */
+    val state: String,
+    val target: GestureTarget? = null,
+    /** When holding ends by itself, or when aiming turns into sending. */
+    val untilMs: Long = 0,
+    val note: String? = null,
+)
+
+/** Gesture sharing: a file another device is holding for this phone (copied early, still hidden). */
+data class HeldUi(val transferId: String, val peerId: String, val peerName: String, val names: List<String>, val count: Int, val bytes: Long, val claimed: Boolean = false)
+
+/** A grab is let go by itself if nobody catches it and no swipe picks a device in this time. */
+const val GESTURE_HOLD_MS = 10_000L
+/** After a swipe or drag picks a device, this long to undo before it is sent. */
+const val GESTURE_UNDO_MS = 1_500L
 
 /** Text that just arrived, shown once on screen. */
 data class ReceivedText(val from: String, val text: String, val copied: Boolean)
@@ -180,6 +208,12 @@ class Engine(private val ctx: Context) : EngineListener {
     val room = MutableStateFlow<app.nearbox.core.RoomServer?>(null)
     /** This phone's screen showing on a PC, while it is. */
     val mirror = MutableStateFlow<MirrorUi?>(null)
+    /** Gesture sharing: the file this phone is holding, if any. */
+    val gesture = MutableStateFlow<GestureUi?>(null)
+    /** Gesture sharing: files other devices are holding for this phone. */
+    val held = MutableStateFlow<List<HeldUi>>(emptyList())
+    private val gestureTids = ConcurrentHashMap.newKeySet<String>()
+    private val heldTids = ConcurrentHashMap.newKeySet<String>()
     /** The phone's own hotspot ("Connect directly"), if started. */
     val hotspot = MutableStateFlow<Direct.PhoneHotspot?>(null)
     private var receiver: Receiver? = null
@@ -188,7 +222,7 @@ class Engine(private val ctx: Context) : EngineListener {
     @Volatile private var uiVisible = 0
 
     init {
-        prefs.settings.value.let { local.name = it.name }
+        prefs.settings.value.let { local.name = it.name; local.gesture = it.gesture }
         _sync.value = SyncUi(synced = synced.size)
         // Folder sync checks the folder every 20 s while Nearbox is looking for devices.
         ticker.scheduleWithFixedDelay({ runCatching { if (discovery != null) maybeSync() } }, 20, 20, TimeUnit.SECONDS)
@@ -260,7 +294,7 @@ class Engine(private val ctx: Context) : EngineListener {
         val seen = HashSet<String>()
         for (p in discovered.value) {
             seen.add(p.id)
-            list.add(Device(p.id, p.name, p.dev, p.ip, p.port, p.id in trusted, false, manual.value[p.id]?.token, p.room, convs[p.id]?.unread ?: 0))
+            list.add(Device(p.id, p.name, p.dev, p.ip, p.port, p.id in trusted, false, manual.value[p.id]?.token, p.room, convs[p.id]?.unread ?: 0, p.gesture))
             trusted[p.id]?.let { t -> if (t.name != p.name) prefs.update { s -> s.copy(trusted = s.trusted.map { if (it.id == p.id) it.copy(name = p.name) else it }) } }
         }
         for (m in manual.value.values) if (m.id !in seen) list.add(m.copy(trusted = m.id in trusted, unread = convs[m.id]?.unread ?: 0))
@@ -298,6 +332,9 @@ class Engine(private val ctx: Context) : EngineListener {
 
     fun setReceiveMode(mode: String) { prefs.update { it.copy(receiveMode = mode) }; refreshServices() }
     fun setTheme(theme: String) = prefs.update { it.copy(theme = theme) }
+    fun setGesture(on: Boolean) { prefs.update { it.copy(gesture = on) }; local.gesture = on }
+    /** Gesture sharing: which side of this phone a device sits on ("left", "right", or null). */
+    fun setSide(deviceId: String, side: String?) = prefs.update { s -> s.copy(sides = if (side == null) s.sides - deviceId else s.sides + (deviceId to side)) }
     fun forget(id: String) {
         prefs.update { s -> s.copy(trusted = s.trusted.filter { it.id != id }, sync = s.sync?.takeIf { it.deviceId != id }) }
         rebuildDevices(); updateShortcuts()
@@ -372,8 +409,9 @@ class Engine(private val ctx: Context) : EngineListener {
     private fun sendTo(
         host: String, port: Int, expectedId: String?, token: String?, name: String, dev: DevType, items: List<PickedItem>,
         emptyDirs: List<String>, transferId: String, text: String? = null, sync: String? = null, chat: Boolean = false,
+        gesture: String? = null,
     ) {
-        val kind = if (chat) "chat" else if (sync != null) "sync" else if (text != null && items.isEmpty()) "text" else "files"
+        val kind = if (gesture != null) "gesture" else if (chat) "chat" else if (sync != null) "sync" else if (text != null && items.isEmpty()) "text" else "files"
         // A reconnect keeps showing how far it got.
         val before = _transfers.value[transferId]?.takeIf { it.status == "reconnecting" }
         _transfers.update { it + (transferId to TransferUi(transferId, true, expectedId ?: "", name, dev, "connecting", bytesDone = before?.bytesDone ?: 0,
@@ -384,7 +422,7 @@ class Engine(private val ctx: Context) : EngineListener {
         refreshServices()
         io.execute {
             val sources = items.map { UriSource(ctx, it) }
-            val report = Sender(identity, local).send(SendRequest(host, port, transferId, sources, emptyDirs, expectedId, token, text, sync, chat), this, control)
+            val report = Sender(identity, local).send(SendRequest(host, port, transferId, sources, emptyDirs, expectedId, token, text, sync, chat, gesture), this, control)
             controls.remove(transferId)
             onFinished(report)
         }
@@ -395,6 +433,149 @@ class Engine(private val ctx: Context) : EngineListener {
         if (dev != null) send(dev, h.items, transferId = h.id)
         else if (h.addr != null && h.port > 0) sendTo(h.addr, h.port, h.peerId.ifEmpty { null }, null, h.peerName, h.peerDev, h.items, emptyList(), h.id)
         else messages.tryEmit("${h.peerName} isn't nearby.")
+    }
+
+    // ---------------- gesture sharing ----------------
+
+    /**
+     * Picks up [items] (a fist over the file, or a finger on it): starts copying them, hidden, to every
+     * trusted device nearby that can catch, so most of it is there by the time one is chosen.
+     */
+    @Synchronized
+    fun grab(items: List<PickedItem>): Boolean {
+        val cur = gesture.value
+        if (cur != null && cur.state in setOf("holding", "aiming")) return false
+        if (items.isEmpty()) { messages.tryEmit("Choose a file to hold first."); return false }
+        val ds = _devices.value.filter { it.trusted && it.receiving && it.gesture }
+        if (ds.isEmpty()) {
+            messages.tryEmit(if (_devices.value.any { it.receiving && it.gesture })
+                "Gestures only reach devices you trust. Send them a file once and tick “Remember this device”."
+            else "No device nearby can catch files yet. Open Nearbox on the other device.")
+            return false
+        }
+        val grab = Crypto.randomHex(8)
+        val targets = ds.map { GestureTarget(Crypto.randomHex(16), it.id, it.name, it.dev) }
+        val g = GestureUi(grab, items.take(3).map { it.rel.substringAfterLast('/') }, items.size, items.sumOf { it.size }, targets, "holding",
+            untilMs = System.currentTimeMillis() + GESTURE_HOLD_MS)
+        gesture.value = g
+        for (t in targets) {
+            val d = ds.first { it.id == t.deviceId }
+            gestureTids.add(t.transferId)
+            sendTo(d.ip, d.port, expectedOf(d), d.token, d.name, d.dev, items, emptyList(), t.transferId, gesture = grab)
+        }
+        main.postDelayed({
+            val now = gesture.value
+            if (now?.grab == grab && now.state == "holding") letGo("Nobody caught it, so nothing was sent.")
+        }, GESTURE_HOLD_MS)
+        return true
+    }
+
+    /** The device a swipe or drag towards [side] means: the only one, or the one placed on that side. */
+    fun gestureTarget(side: String?): GestureTarget? {
+        val g = gesture.value ?: return null
+        if (g.targets.size == 1) return g.targets[0]
+        val sides = prefs.settings.value.sides
+        return side?.let { s -> g.targets.filter { sides[it.deviceId] == s }.singleOrNull() }
+    }
+
+    /** A swipe or drag towards [side]: shows "Sending to …" for a moment (undo), then sends. */
+    @Synchronized
+    fun drop(side: String?) {
+        val g = gesture.value ?: return
+        if (g.state != "holding") return
+        val t = gestureTarget(side)
+        if (t == null) {
+            messages.tryEmit("Set which side each device is on (Sides), or let the other device catch it with an open hand.")
+            return
+        }
+        gesture.value = g.copy(state = "aiming", target = t, untilMs = System.currentTimeMillis() + GESTURE_UNDO_MS)
+        main.postDelayed({
+            val now = gesture.value
+            if (now?.grab == g.grab && now.state == "aiming" && now.target?.transferId == t.transferId) commit(t.transferId, null)
+        }, GESTURE_UNDO_MS)
+    }
+
+    /** Tapped a device's name while holding: same as a toss towards it. */
+    @Synchronized
+    fun dropTo(transferId: String) {
+        val g = gesture.value ?: return
+        if (g.state != "holding") return
+        val t = g.targets.firstOrNull { it.transferId == transferId } ?: return
+        gesture.value = g.copy(state = "aiming", target = t, untilMs = System.currentTimeMillis() + GESTURE_UNDO_MS)
+        main.postDelayed({
+            val now = gesture.value
+            if (now?.grab == g.grab && now.state == "aiming" && now.target?.transferId == transferId) commit(transferId, null)
+        }, GESTURE_UNDO_MS)
+    }
+
+    /** Undo during "Sending to …": keep holding. */
+    @Synchronized
+    fun undoDrop() {
+        val g = gesture.value ?: return
+        if (g.state == "aiming") gesture.value = g.copy(state = "holding", target = null, untilMs = maxOf(g.untilMs, System.currentTimeMillis() + 4000))
+    }
+
+    /** Gives the held file to one device; the others delete their hidden copy. */
+    @Synchronized
+    private fun commit(transferId: String, note: String?) {
+        val g = gesture.value ?: return
+        val t = g.targets.firstOrNull { it.transferId == transferId } ?: return
+        if (g.state !in setOf("holding", "aiming")) return
+        controls.release(transferId)
+        for (o in g.targets) if (o.transferId != transferId) controls.cancel(o.transferId, false)
+        gesture.value = g.copy(state = "sending", target = t, note = note)
+    }
+
+    /** Opening the hand over this phone, or Cancel: nothing is sent, the other devices delete their copies. */
+    @Synchronized
+    fun letGo(note: String? = null) {
+        val g = gesture.value ?: return
+        if (g.state !in setOf("holding", "aiming")) return
+        for (t in g.targets) controls.cancel(t.transferId, false)
+        gesture.value = g.copy(state = "cancelled", note = note ?: "Let go. Nothing was sent.")
+        main.postDelayed({ if (gesture.value?.grab == g.grab && gesture.value?.state == "cancelled") gesture.value = null }, 2500)
+    }
+
+    override fun onGestureClaim(transferId: String) {
+        main.post {
+            val g = gesture.value ?: return@post
+            val t = g.targets.firstOrNull { it.transferId == transferId } ?: return@post
+            commit(transferId, "${t.name} caught it")
+        }
+    }
+
+    /** Catches a file another device is holding (open hand or the Catch button). The newest one by default. */
+    fun catchHeld(transferId: String? = null) {
+        val h = held.value.lastOrNull { transferId == null || it.transferId == transferId } ?: return
+        if (h.claimed) return
+        controls.claim(h.transferId)
+        held.update { l -> l.map { if (it.transferId == h.transferId) it.copy(claimed = true) else it } }
+    }
+
+    /** Gesture transfers end here; returns true when there's nothing more to do (no history line). */
+    private fun finishGesture(r: TransferReport): Boolean {
+        if (heldTids.remove(r.transferId)) {
+            held.update { l -> l.filter { it.transferId != r.transferId } }
+            if (r.outcome != Outcome.Completed && r.outcome != Outcome.Partial) {
+                // Never released to this phone: it was never shared, so leave no trace.
+                _transfers.update { it - r.transferId }
+                return true
+            }
+            return false
+        }
+        if (!gestureTids.remove(r.transferId)) return false
+        val g = gesture.value
+        if (g != null && g.target?.transferId == r.transferId && g.state == "sending") {
+            val ok = r.outcome == Outcome.Completed
+            gesture.value = g.copy(state = if (ok) "sent" else "failed", note = if (ok) "Sent to ${g.target?.name}" else "It didn't arrive. Try again.")
+            main.postDelayed({ if (gesture.value?.grab == g.grab) gesture.value = null }, 2500)
+            if (ok) return false
+        }
+        // Not the device that got it, or it failed: the other side deleted its hidden copy.
+        _transfers.update { it - r.transferId }
+        sendMeta.remove(r.transferId)
+        sendDirs.remove(r.transferId)
+        return true
     }
 
     // ---------------- folder sync ----------------
@@ -549,6 +730,17 @@ class Engine(private val ctx: Context) : EngineListener {
         val t = s.trusted.firstOrNull { it.id == offer.peer.id }
         val trusted = t != null
         if (s.receiveMode == "off" || (s.receiveMode == "trusted" && !trusted)) { offer.respond(false); return }
+        if (offer.gesture != null) {
+            // Gesture sharing: only from trusted devices, and only a hidden early copy. Nothing is saved
+            // unless the sender releases it to this phone (open hand, Catch, or the sender's swipe).
+            // Turned away quietly: no history line for a grab that wasn't meant to reach this phone.
+            if (!trusted || !s.gesture) { heldTids.add(offer.transferId); offer.respond(false); return }
+            recvKind[offer.transferId] = "gesture"
+            heldTids.add(offer.transferId)
+            held.update { it + HeldUi(offer.transferId, offer.peer.id, offer.peer.name, offer.files.take(3).map { f -> f.path.substringAfterLast('/') }, offer.files.size, offer.totalBytes) }
+            offer.respond(true)
+            return
+        }
         recvKind[offer.transferId] = if (offer.chat) "chat" else if (offer.sync != null) "sync" else if (offer.text != null && offer.files.isEmpty()) "text" else "files"
         // Resuming a transfer the user already accepted, a trusted device let in without asking, or a device allowed to
         // message this phone.
@@ -594,6 +786,7 @@ class Engine(private val ctx: Context) : EngineListener {
 
     override fun onFinished(r: TransferReport) {
         if (finishChat(r)) { refreshServices(); return }
+        if (finishGesture(r)) { refreshServices(); return }
         val view = _transfers.value[r.transferId]
         // The connection dropped after the other device had accepted: keep the transfer on screen and
         // reconnect by itself. The receiver keeps what arrived, so it continues where it stopped.

@@ -266,3 +266,13 @@ h2 { font-size: 13px; font-weight: 600; text-transform: uppercase; letter-spacin
 .composer textarea:focus { border-color: var(--accent); }
 .mirror-row .t-icon { color: var(--ok); }
 .mirror-row .t-icon svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+
+/* Gesture sharing: a trusted device is holding a file for this PC. */
+.held-panel { display: flex; align-items: center; gap: 16px; border-color: var(--accent); }
+.held-panel.hidden { display: none; }
+.held-panel .held-icon { width: 44px; height: 44px; border-radius: 14px; background: var(--grad); display: grid; place-items: center; flex: none; }
+.held-panel .held-icon svg { width: 24px; height: 24px; stroke: white; fill: none; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.held-panel .held-text { flex: 1; min-width: 0; }
+.held-panel .held-title { font-weight: 700; }
+.held-panel video { width: 160px; height: 120px; object-fit: cover; border-radius: 12px; transform: scaleX(-1); background: #000; flex: none; }
+.held-panel video.hidden { display: none; }

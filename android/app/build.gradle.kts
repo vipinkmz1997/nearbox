@@ -47,6 +47,9 @@ android {
     }
     kotlinOptions { jvmTarget = "17" }
     buildFeatures { compose = true; buildConfig = true }
+    // MediaPipe reads its hand model straight from the APK, which needs it stored uncompressed.
+    androidResources { noCompress += listOf("task") }
+    sourceSets["main"].assets.srcDir(layout.buildDirectory.dir("generated/handModel"))
     packaging { resources { excludes += setOf("/META-INF/{AL2.0,LGPL2.1}", "/META-INF/versions/9/OSGI-INF/MANIFEST.MF") } }
     dependenciesInfo { includeInApk = false; includeInBundle = false }
 }
@@ -68,4 +71,25 @@ dependencies {
     implementation("androidx.camera:camera-lifecycle:1.4.1")
     implementation("androidx.camera:camera-view:1.4.1")
     implementation("com.google.zxing:core:3.5.3")
+
+    // Gesture sharing: on-device hand tracking (no internet at run time).
+    implementation("com.google.mediapipe:tasks-vision:0.10.20")
 }
+
+// MediaPipe's hand model (Apache 2.0), fetched once at build time and checked, not kept in the repo.
+val handModel = tasks.register("handModel") {
+    val out = layout.buildDirectory.file("generated/handModel/hand_landmarker.task")
+    outputs.file(out)
+    doLast {
+        val f = out.get().asFile
+        val want = "fbc2a30080c3c557093b5ddfc334698132eb341044ccee322ccf8bcf3607cde1"
+        fun sha(b: ByteArray) = java.security.MessageDigest.getInstance("SHA-256").digest(b).joinToString("") { "%02x".format(it) }
+        if (f.isFile && sha(f.readBytes()) == want) return@doLast
+        f.parentFile.mkdirs()
+        val url = "https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task"
+        val bytes = java.net.URI(url).toURL().openStream().use { it.readBytes() }
+        check(sha(bytes) == want) { "hand model download doesn't match its checksum" }
+        f.writeBytes(bytes)
+    }
+}
+tasks.named("preBuild") { dependsOn(handModel) }

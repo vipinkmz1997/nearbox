@@ -31,6 +31,10 @@ data class AppSettings(
     val theme: String = "system",
     val trusted: List<Trusted> = emptyList(),
     val sync: SyncSettings? = null,
+    /** Gesture sharing: trusted devices may hand files over with a grab and a swipe. */
+    val gesture: Boolean = true,
+    /** Gesture sharing: where each device sits, device id to "left" or "right", for swipes. */
+    val sides: Map<String, String> = emptyMap(),
 )
 
 /** A file picked for sending, remembered so a paused send can be resumed. */
@@ -94,6 +98,10 @@ class Prefs(private val ctx: Context) {
                 val m = Json.parseObject(sp.getString("sync", null) ?: return@runCatching null)
                 SyncSettings(m["tree"] as String, m["label"] as String, m["device"] as String, m["deviceName"] as? String ?: "", m["paused"] == true)
             }.getOrNull(),
+            gesture = sp.getBoolean("gesture", true),
+            sides = runCatching {
+                Json.parseObject(sp.getString("sides", "{}") ?: "{}").mapNotNull { (k, v) -> (v as? String)?.takeIf { it == "left" || it == "right" }?.let { k to it } }.toMap()
+            }.getOrElse { emptyMap() },
         )
     }
 
@@ -105,6 +113,8 @@ class Prefs(private val ctx: Context) {
             .putString("receiveMode", s.receiveMode)
             .putString("theme", s.theme)
             .putString("trusted", Json.write(s.trusted.map { mapOf("id" to it.id, "name" to it.name, "dev" to it.dev.wire, "auto" to it.autoAccept) }))
+            .putBoolean("gesture", s.gesture)
+            .putString("sides", Json.write(s.sides))
             .putString("sync", s.sync?.let { Json.write(mapOf("tree" to it.treeUri, "label" to it.label, "device" to it.deviceId, "deviceName" to it.deviceName, "paused" to it.paused)) })
             .apply()
     }

@@ -142,6 +142,7 @@ fun NearboxScreen(activity: MainActivity, engine: Engine) {
         var roomItems by remember { mutableStateOf<Pending?>(null) } // files picked for a room, waiting for its name
         val roomOpen by engine.room.collectAsStateWithLifecycle()
         val mirror by engine.mirror.collectAsStateWithLifecycle()
+        val held by engine.held.collectAsStateWithLifecycle()
 
         LaunchedEffect(Unit) { engine.messages.collect { snack.showSnackbar(it) } }
         LaunchedEffect(Unit) { engine.receivedText.collect { incomingText = it } }
@@ -220,6 +221,21 @@ fun NearboxScreen(activity: MainActivity, engine: Engine) {
             ) {
                 item { Header(settings.name, engine.identity, receiving, settings.receiveMode, onSettings = { sheet = "settings" }) }
                 mirror?.let { m -> item(key = "mirror") { MirrorCard(m) { MirrorService.stop(ctx) } } }
+                // Gesture sharing: another device is holding a file for this phone.
+                if (held.isNotEmpty() && sheet != "gesture") item(key = "held") {
+                    val h = held.last()
+                    Surface(shape = RoundedCornerShape(20.dp), color = MaterialTheme.colorScheme.primaryContainer, modifier = Modifier.fillMaxWidth()) {
+                        Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Glyphs.Hand, null, Modifier.size(28.dp))
+                            Spacer(Modifier.width(10.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(if (h.claimed) "Catching from ${h.peerName}…" else "${h.peerName} is holding a file for you", fontWeight = FontWeight.SemiBold)
+                                Text(if (h.claimed) "It's yours once it arrives." else "Catch it here, or open Gesture to catch it with your hand.", style = MaterialTheme.typography.bodySmall)
+                            }
+                            if (!h.claimed) Button(onClick = { engine.catchHeld(h.transferId) }) { Text("Catch") }
+                        }
+                    }
+                }
                 item {
                     Section("Nearby", action = "Connect directly", onAction = { sheet = "connect" }) {
                         DeviceRow(devices, targets().map { it.id }.toSet(),
@@ -242,6 +258,7 @@ fun NearboxScreen(activity: MainActivity, engine: Engine) {
                         onText = { textDraft = ""; sheet = "text" },
                         onRoom = { sheet = "room" },
                         onChat = { chatWith = null; sheet = "chat" },
+                        onGesture = { sheet = "gesture" },
                         onScreen = {
                             val pcs = devices.filter { it.canShowScreen() }
                             val pick = targets().singleOrNull()?.takeIf { it.canShowScreen() } ?: pcs.singleOrNull()
@@ -263,7 +280,7 @@ fun NearboxScreen(activity: MainActivity, engine: Engine) {
                         onBackground = { engine.setBackgroundReceive(it) })
                 }
                 item { SyncCard(settings.sync, syncUi, devices, engine, onSetup = { pickSyncTree.launch(null) }) }
-                val shown = transfers.values.filter { it.kind != "chat" }
+                val shown = transfers.values.filter { it.kind != "chat" && it.kind != "gesture" }
                 if (shown.isNotEmpty()) {
                     item { SectionTitle("In progress") }
                     items(shown, key = { "t" + it.id }) { t -> TransferCard(t, engine) }
@@ -320,6 +337,7 @@ fun NearboxScreen(activity: MainActivity, engine: Engine) {
                 RoomSheet(engine, roomItems, onPickFiles = { pickRoomFiles.launch(arrayOf("*/*")) }, onPickFolder = { pickRoomTree.launch(null) },
                     onStart = { name -> roomItems?.let { engine.startRoom(it.items, name) }; roomItems = null })
             }
+            "gesture" -> GestureScreen(engine) { sheet = null }
             "mirror" -> ModalBottomSheet(onDismissRequest = { sheet = null }) {
                 PickDeviceSheet(devices.filter { it.canShowScreen() }, 0, title = "Show your screen on…",
                     note = "The PC can only watch, with your phone's sound. Android asks you each time before it shares the screen.") { d ->
@@ -517,7 +535,7 @@ private fun DeviceCard(d: Device, selected: Boolean, showTick: Boolean, onToggle
 private fun SendCard(
     targets: List<Device>, preparing: Boolean, onFiles: () -> Unit, onMedia: () -> Unit, onFolder: () -> Unit, onText: () -> Unit,
     onRoom: () -> Unit = {}, onChat: () -> Unit = {}, unread: Int = 0, roomOpen: Boolean = false,
-    onScreen: () -> Unit = {}, mirroring: Boolean = false,
+    onScreen: () -> Unit = {}, mirroring: Boolean = false, onGesture: () -> Unit = {},
 ) {
     Surface(shape = RoundedCornerShape(24.dp), color = Color.Transparent, modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.background(BrandGradient).padding(20.dp)) {
@@ -546,6 +564,7 @@ private fun SendCard(
                 SendButton(Glyphs.Room, if (roomOpen) "Room on" else "Room", Modifier.weight(1f), onRoom)
                 SendButton(Glyphs.Chat, if (unread > 0) "Chat ($unread)" else "Chat", Modifier.weight(1f), onChat)
                 SendButton(Glyphs.Screen, if (mirroring) "Screen on" else "Screen", Modifier.weight(1f), onScreen)
+                SendButton(Glyphs.Hand, "Gesture", Modifier.weight(1f), onGesture)
             }
         }
     }
@@ -836,6 +855,15 @@ private fun SettingsSheet(engine: Engine) {
         Text("Theme", style = MaterialTheme.typography.labelLarge)
         Spacer(Modifier.height(6.dp))
         Segmented(listOf("system" to "System", "light" to "Light", "dark" to "Dark"), s.theme) { engine.setTheme(it) }
+        Spacer(Modifier.height(18.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("Gesture sharing", style = MaterialTheme.typography.labelLarge)
+                Text("Trusted devices can hand you files with a grab and a toss. Nothing is saved unless it's sent to you.",
+                    style = MaterialTheme.typography.bodySmall, color = LocalExtra.current.muted)
+            }
+            Switch(checked = s.gesture, onCheckedChange = { engine.setGesture(it) })
+        }
         Spacer(Modifier.height(18.dp))
         Text("Trusted devices", style = MaterialTheme.typography.labelLarge)
         if (s.trusted.isEmpty()) Text("None yet. Tick “Remember this device” when you accept files.", style = MaterialTheme.typography.bodySmall, color = LocalExtra.current.muted)

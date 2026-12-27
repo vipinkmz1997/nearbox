@@ -297,6 +297,8 @@ struct Inner {
     mirrors: HashMap<String, Value>,
     /// Gesture sharing: files a trusted device is holding for us (copied early, still hidden).
     held: HashMap<String, Value>,
+    /// Gesture offers this PC turned away (not trusted, or gestures off): no history line.
+    gesture_declined: HashSet<String>,
 }
 
 pub struct App {
@@ -413,6 +415,7 @@ impl App {
                 chat_sends: HashMap::new(),
                 mirrors: HashMap::new(),
                 held: HashMap::new(),
+                gesture_declined: HashSet::new(),
             }),
             data_dir: opts.data_dir,
             ui,
@@ -1381,6 +1384,9 @@ impl App {
             self.push("chat");
             return;
         }
+        if inner.gesture_declined.remove(&rep.transfer_id) {
+            return;
+        }
         // Gesture sharing: a held copy that was never released was never shared. Leave no trace.
         if inner.held.remove(&rep.transfer_id).is_some() && !matches!(rep.outcome, Outcome::Completed | Outcome::Partial) {
             inner.transfers.remove(&rep.transfer_id);
@@ -1610,7 +1616,10 @@ async fn pump(app: Arc<App>, mut rx: mpsc::UnboundedReceiver<Event>) {
                     // saved unless the sender releases it to this PC (palm, Catch, or its swipe).
                     let on = app.inner.lock().unwrap().settings.gesture;
                     if !trusted || !on {
-                        app.inner.lock().unwrap().recv_kind.remove(&o.transfer_id);
+                        let mut inner = app.inner.lock().unwrap();
+                        inner.recv_kind.remove(&o.transfer_id);
+                        inner.gesture_declined.insert(o.transfer_id.clone());
+                        drop(inner);
                         let _ = o.responder.send(Decision::Decline);
                         continue;
                     }

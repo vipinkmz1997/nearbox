@@ -196,8 +196,37 @@ function renderMirrors() {
       <div class="t-actions"><button class="btn small" data-mstop="${esc(m.id)}">Stop</button></div></div>`).join(""));
 }
 
+// Gesture sharing: a trusted device is holding a file for this PC (copied early, hidden until released).
+const HAND = '<svg viewBox="0 0 24 24"><path d="M18 11V6a2 2 0 0 0-4 0v5M14 10V4a2 2 0 0 0-4 0v6M10 10.5V6a2 2 0 0 0-4 0v8M18 8a2 2 0 1 1 4 0v6a8 8 0 0 1-8 8h-2c-2.8 0-4.5-.9-6-2.4l-3.6-3.6a2 2 0 0 1 2.8-2.8L7 15"/></svg>';
+let gestureNote = "";
+function renderHeld() {
+  const list = (S.held || []).slice().sort((a, b) => a.started_ms - b.started_ms);
+  const panel = $("heldPanel");
+  const h = list[list.length - 1];
+  const webcam = !!S.settings?.gesture_webcam;
+  window.dispatchEvent(new CustomEvent("nb-held", { detail: { waiting: list.some((x) => !x.claimed), webcam } }));
+  if (!h) { panel.classList.add("hidden"); panel.dataset.key = ""; return; }
+  const t = (S.transfers || []).find((x) => x.id === h.id);
+  const what = h.files > 1 ? `${h.names[0]} and ${h.files - 1} more` : (h.names[0] || "a file");
+  const key = [h.id, h.claimed, webcam, gestureNote, t ? Math.floor(100 * t.bytes_done / Math.max(1, t.bytes_total)) : -1].join("|");
+  panel.classList.remove("hidden");
+  if (panel.dataset.key === key) return;
+  panel.dataset.key = key;
+  const video = $("gestureCam");
+  if (video) video.remove(); // keep the live camera element across redraws
+  panel.innerHTML = `<div class="held-icon">${HAND}</div>
+    <div class="held-text"><div class="held-title">${h.claimed ? "Catching from " + esc(h.peer_name) + "…" : esc(h.peer_name) + " is holding " + esc(what) + " for you"}</div>
+      <div class="muted small">${h.claimed ? "It's yours once it arrives." : (webcam ? esc(gestureNote || "Show an open hand to your webcam, or press Catch.") : "Press Catch to take it. " + esc(fmtBytes(h.bytes)))}${t && t.bytes_total ? " · " + Math.floor(100 * t.bytes_done / t.bytes_total) + "% here" : ""}</div></div>
+    <div class="t-actions">${h.claimed ? "" : `<button class="btn primary" data-hcatch="${esc(h.id)}">Catch</button>`}
+      <button class="btn small" data-hcam="${webcam ? "off" : "on"}">${webcam ? "Webcam off" : "Catch with webcam"}</button></div>`;
+  if (video) panel.insertBefore(video, panel.querySelector(".t-actions"));
+  panel.querySelector("[data-hcatch]")?.addEventListener("click", (e) => invoke("gesture_claim", { id: e.currentTarget.dataset.hcatch }));
+  panel.querySelector("[data-hcam]").addEventListener("click", (e) => invoke("update_settings", { patch: { gesture_webcam: e.currentTarget.dataset.hcam === "on" } }).catch((x) => toast(String(x))));
+}
+window.nbGestureNote = (n) => { gestureNote = n; if (S) renderHeld(); };
+
 function renderTransfers() {
-  const list = (S.transfers || []).filter((t) => t.kind !== "chat").sort((a, b) => a.id.localeCompare(b.id));
+  const list = (S.transfers || []).filter((t) => t.kind !== "chat" && t.kind !== "gesture").sort((a, b) => a.id.localeCompare(b.id));
   const box = $("transfers");
   const keep = new Set(list.map((t) => "t-" + t.id));
   [...box.children].forEach((el) => { if (!keep.has(el.id)) el.remove(); });
@@ -295,6 +324,7 @@ function render() {
   renderTop();
   renderDevices();
   renderMirrors();
+  renderHeld();
   renderTransfers();
   renderOffer();
   renderSync();
@@ -492,6 +522,10 @@ function renderSettings() {
     <div class="field"><label>Who can send you files</label>${seg("receive_mode", s.receive_mode, [["everyone", "Everyone"], ["trusted", "Trusted only"], ["off", "No one"]])}</div>
     <div class="field"><label>Save received files to</label><button class="chip" id="saveDir2">${esc(s.receive_dir)}</button></div>
     <div class="field"><label>Theme</label>${seg("theme", s.theme, [["system", "System"], ["light", "Light"], ["dark", "Dark"]])}</div>
+    <div class="field"><label>Gesture sharing</label>
+      <label class="switch"><input type="checkbox" id="gestureOn" ${s.gesture ? "checked" : ""}/> Trusted devices can hand me files with a grab and a toss</label>
+      <label class="switch"><input type="checkbox" id="gestureCamOn" ${s.gesture_webcam ? "checked" : ""}/> Catch with an open hand to the webcam (only while a file is held for me)</label>
+      <div class="muted small">Nothing is saved unless it's sent to this PC. The webcam picture stays on this PC.</div></div>
     <div class="field"><label>Trusted devices</label>${s.trusted.length ? s.trusted.map((t) => `<div class="trusted-row"><span>${esc(t.name)}</span>
       <span class="right"><label class="switch" title="Accept files and text from this device without asking"><input type="checkbox" data-auto="${esc(t.id)}" ${t.auto_accept ? "checked" : ""}/> Accept without asking</label>
       <button class="btn small" data-forget="${esc(t.id)}">Forget</button></span></div>`).join("") : '<div class="muted small">None yet. Tick “Remember this device” when you accept a transfer.</div>'}</div>
@@ -507,6 +541,8 @@ function renderSettings() {
   $("saveDir2").onclick = () => $("saveDirBtn").click();
   drawer.querySelectorAll("[data-auto]").forEach((c) => c.addEventListener("change", () => invoke("set_auto_accept", { id: c.dataset.auto, on: c.checked }).catch((e) => toast(String(e)))));
   $("closeSettings").onclick = () => $("settingsOverlay").classList.add("hidden");
+  $("gestureOn").onchange = (e) => invoke("update_settings", { patch: { gesture: e.target.checked } }).catch((x) => toast(String(x)));
+  $("gestureCamOn").onchange = (e) => invoke("update_settings", { patch: { gesture_webcam: e.target.checked } }).catch((x) => toast(String(x)));
 }
 
 // ---------- add device / connect directly ----------
@@ -748,6 +784,7 @@ listen("nb-progress", (e) => {
   const i = (S.transfers || []).findIndex((x) => x.id === t.id);
   if (i >= 0) S.transfers[i] = Object.assign(S.transfers[i], t);
   const row = document.getElementById("t-" + t.id);
+  if (i >= 0 && S.transfers[i].kind === "gesture") { renderHeld(); return; }
   if (row && i >= 0) patchTransferRow(row, S.transfers[i]);
   else renderTransfers();
 });
