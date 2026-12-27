@@ -1,4 +1,12 @@
-Nearbox 0.5.2
+Nearbox 0.5.3
+
+Fixed in 0.5.3:
+
+- **Phone screen on the PC** works with phones that send the picture settings inside the video
+  (the PC window was stuck on "Waiting for the phone's screen").
+- **The PC keeps seeing the phone** while Nearbox is open on it, also with the screen off or another
+  app in front, until you close Nearbox.
+- **File names carry the version**, like `Nearbox-0.5.3.apk`.
 
 Fixed in 0.5.2: the phone's screen could stay on "Waiting for the phone's screen" in the PC window. The window and the phone now also show what is arriving.
 

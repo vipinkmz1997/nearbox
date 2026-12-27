@@ -255,13 +255,19 @@ jobs:
             git checkout -q -B main origin/main
           fi
           mkdir -p downloads
-          cp /tmp/dist/nearbox-android/Nearbox.apk downloads/Nearbox.apk
-          cp /tmp/dist/nearbox-windows/*-setup.exe downloads/Nearbox-Setup.exe
-          APK_SHA=$(sha256sum downloads/Nearbox.apk | cut -d' ' -f1)
-          EXE_SHA=$(sha256sum downloads/Nearbox-Setup.exe | cut -d' ' -f1)
-          APK_MB=$(du -m downloads/Nearbox.apk | cut -f1)
-          EXE_MB=$(du -m downloads/Nearbox-Setup.exe | cut -f1)
           VERSION=$(jq -r .version windows/src-tauri/tauri.conf.json)
+          # File names carry the version, so a downloaded file says which build it is.
+          APK="Nearbox-${VERSION}.apk"
+          EXE="Nearbox-Setup-${VERSION}.exe"
+          git rm -q --ignore-unmatch downloads/*.apk downloads/*.exe
+          cp /tmp/dist/nearbox-android/Nearbox.apk "downloads/$APK"
+          cp /tmp/dist/nearbox-windows/*-setup.exe "downloads/$EXE"
+          APK_SHA=$(sha256sum "downloads/$APK" | cut -d' ' -f1)
+          EXE_SHA=$(sha256sum "downloads/$EXE" | cut -d' ' -f1)
+          APK_MB=$(du -m "downloads/$APK" | cut -f1)
+          EXE_MB=$(du -m "downloads/$EXE" | cut -f1)
+          printf '{"version":"%s","windows":"%s","android":"%s","windows_sha256":"%s","android_sha256":"%s"}\n' \
+            "$VERSION" "$EXE" "$APK" "$EXE_SHA" "$APK_SHA" > downloads/latest.json
           cat > downloads/README.md <<MD
           # Latest Nearbox builds
 
@@ -269,8 +275,8 @@ jobs:
 
           | File | For | Size | SHA-256 |
           |---|---|---|---|
-          | [Nearbox-Setup.exe](Nearbox-Setup.exe) | Windows 10 (21H2+) / 11, 64-bit | ${EXE_MB} MB | \`${EXE_SHA}\` |
-          | [Nearbox.apk](Nearbox.apk) | Android 10 and newer | ${APK_MB} MB | \`${APK_SHA}\` |
+          | [${EXE}](${EXE}) | Windows 10 (21H2+) / 11, 64-bit | ${EXE_MB} MB | \`${EXE_SHA}\` |
+          | [${APK}](${APK}) | Android 10 and newer | ${APK_MB} MB | \`${APK_SHA}\` |
 
           Open a file above and press the download button. How to install and what to try first:
           [testing guide](../docs/testing-guide.md).

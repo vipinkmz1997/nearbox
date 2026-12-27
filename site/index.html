@@ -37,23 +37,23 @@
       <p class="lede">Nearbox moves files between your Windows PC and your Android phone over Wi-Fi, straight from one device to the other and encrypted on the way. No cloud, no account, no cable.</p>
 
       <div class="downloads">
-        <a class="dl dl-win" data-os="windows" href="https://raw.githubusercontent.com/vipinkmz1997/nearbox/main/downloads/Nearbox-Setup.exe" download="Nearbox-Setup.exe">
+        <a class="dl dl-win" data-os="windows" href="https://github.com/vipinkmz1997/nearbox/tree/main/downloads">
           <svg class="dl-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5.5 10.5 4.4v7.1H3zM11.5 4.3 21 3v8.5h-9.5zM3 12.5h7.5v7.1L3 18.5zM11.5 12.5H21V21l-9.5-1.3z"/></svg>
           <span class="dl-text">
             <span class="dl-title">Download for Windows</span>
-            <span class="dl-meta">Windows 10 and 11, <span data-size="Nearbox-Setup.exe">2.3 MB</span> installer</span>
+            <span class="dl-meta">Windows 10 and 11, <span data-size="windows">3 MB</span> installer</span>
           </span>
         </a>
-        <a class="dl dl-android" data-os="android" href="https://raw.githubusercontent.com/vipinkmz1997/nearbox/main/downloads/Nearbox.apk" download="Nearbox.apk">
+        <a class="dl dl-android" data-os="android" href="https://github.com/vipinkmz1997/nearbox/tree/main/downloads">
           <svg class="dl-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M17.6 9.4l1.7-3a.4.4 0 0 0-.7-.4l-1.7 3a10.6 10.6 0 0 0-9.8 0l-1.7-3a.4.4 0 1 0-.7.4l1.7 3A9.8 9.8 0 0 0 1.5 17h21a9.8 9.8 0 0 0-4.9-7.6zM7 14.2a1.1 1.1 0 1 1 0-2.2 1.1 1.1 0 0 1 0 2.2zm10 0a1.1 1.1 0 1 1 0-2.2 1.1 1.1 0 0 1 0 2.2z"/></svg>
           <span class="dl-text">
             <span class="dl-title">Download for Android</span>
-            <span class="dl-meta">Android 10 and newer, <span data-size="Nearbox.apk">3.7 MB</span> APK</span>
+            <span class="dl-meta">Android 10 and newer, <span data-size="android">4 MB</span> APK</span>
           </span>
         </a>
       </div>
       <p class="build" id="build">Free to use. Every version is tested before it goes up.</p>
-      <p class="version" id="version"><span class="version-tag">Version <span id="versionNum">0.4.1</span></span> <span id="versionDate">Updated 26 December 2026</span></p>
+      <p class="version" id="version"><span class="version-tag">Version <span id="versionNum">0.5.3</span></span> <span id="versionDate">Updated 26 December 2026</span></p>
     </div>
 
     <figure class="beam" aria-label="A file travelling from a PC to a phone and being checked piece by piece">
@@ -204,7 +204,7 @@
       <div class="install-col">
         <h3>On Windows</h3>
         <ol>
-          <li>Run <strong>Nearbox-Setup.exe</strong>.</li>
+          <li>Run <strong data-file="windows">Nearbox-Setup.exe</strong>.</li>
           <li>If Windows says it protected your PC, click <strong>More info</strong>, then <strong>Run anyway</strong>. This shows because the installer isn't code-signed yet.</li>
           <li>Allow administrator access once. The installer uses it to add one firewall rule so your phone can reach the PC.</li>
         </ol>
@@ -212,7 +212,7 @@
       <div class="install-col">
         <h3>On Android</h3>
         <ol>
-          <li>Download <strong>Nearbox.apk</strong> on the phone itself and open it.</li>
+          <li>Download <strong data-file="android">the Nearbox APK</strong> on the phone itself and open it.</li>
           <li>When Android asks, allow <strong>Install unknown apps</strong> for your browser or Files app.</li>
           <li>Updating from an older test build? Uninstall the old one first, since each build is currently signed with its own key.</li>
         </ol>
@@ -220,10 +220,10 @@
     </div>
     <details class="hashes" id="hashes">
       <summary>Check the files you downloaded (SHA-256)</summary>
-      <p>Compare these with <code>certutil -hashfile Nearbox-Setup.exe SHA256</code> on Windows.</p>
+      <p>Compare these with <code>certutil -hashfile <span data-file="windows">Nearbox-Setup.exe</span> SHA256</code> on Windows.</p>
       <dl>
-        <div><dt>Nearbox-Setup.exe</dt><dd><code data-sha="Nearbox-Setup.exe">Loading…</code></dd></div>
-        <div><dt>Nearbox.apk</dt><dd><code data-sha="Nearbox.apk">Loading…</code></dd></div>
+        <div><dt data-file="windows">Windows installer</dt><dd><code data-sha="windows">Loading…</code></dd></div>
+        <div><dt data-file="android">Android APK</dt><dd><code data-sha="android">Loading…</code></dd></div>
       </dl>
     </details>
   </section>

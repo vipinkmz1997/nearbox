@@ -142,6 +142,9 @@ object Notifications {
                 .setProgress(100, pct, t.status != "transferring")
         } else if (room != null) {
             b.setContentTitle("Room open: ${room.name}").setContentText("${room.visitorCount} opened it · ${room.downloads.get()} downloads · ${room.active.get()} downloading now")
+        } else if (e.appOpen) {
+            b.setContentTitle("Nearbox is on").setContentText("Your PC and other devices nearby can see this phone. Close Nearbox to stop.")
+                .addAction(0, "Close Nearbox", PendingIntent.getService(ctx, 9, Intent(ctx, TransferService::class.java).setAction(TransferService.ACTION_CLOSE), PendingIntent.FLAG_IMMUTABLE))
         } else {
             b.setContentTitle("Ready to receive").setContentText("Nearby devices can send you files for a few minutes")
         }
@@ -167,6 +170,7 @@ class TransferService : Service() {
     private var wakeLock: PowerManager.WakeLock? = null
 
     companion object {
+        const val ACTION_CLOSE = "app.nearbox.action.CLOSE"
         fun sync(ctx: Context) {
             val e = ctx.engine
             val intent = Intent(ctx, TransferService::class.java)
@@ -182,13 +186,15 @@ class TransferService : Service() {
                 stopSelf()
                 return
             }
-            locks(e.activeTransfers > 0)
+            // With the screen off the CPU and Wi-Fi sleep unless held, and the PC would lose this phone.
+            locks(e.activeTransfers > 0 || e.keepAwakeInBackground())
             runCatching { getSystemService(NotificationManager::class.java).notify(Notifications.ID_SERVICE, Notifications.service(this@TransferService, e)) }
             handler.postDelayed(this, 1000)
         }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == ACTION_CLOSE) engine.appClosed()
         val n = Notifications.service(this, engine)
         if (Build.VERSION.SDK_INT >= 29) startForeground(Notifications.ID_SERVICE, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE)
         else startForeground(Notifications.ID_SERVICE, n)
@@ -213,6 +219,12 @@ class TransferService : Service() {
             wifiLock?.let { if (it.isHeld) it.release() }; wifiLock = null
             wakeLock?.let { if (it.isHeld) it.release() }; wakeLock = null
         }
+    }
+
+    /** Swiped away from recent apps: that closes Nearbox. */
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        engine.appClosed()
+        super.onTaskRemoved(rootIntent)
     }
 
     override fun onDestroy() {

@@ -249,7 +249,8 @@ fn serve(hub: &'static Hub, mut c: TcpStream) {
             Ok(p) => {
                 let (kind, flags) = (p[4], p[5]);
                 if kind == KIND_VIDEO {
-                    if wait_key && flags & FLAG_KEY == 0 {
+                    // Some phones don't mark key frames: look for a key picture in the data too.
+                    if wait_key && flags & FLAG_KEY == 0 && !has_nal(&p[14..], 5) {
                         continue;
                     }
                     wait_key = false;
@@ -388,6 +389,11 @@ impl MirrorSender {
         let _ = tokio::time::timeout(Duration::from_secs(2), self.stopped.cancelled()).await;
         let _ = self.wr.shutdown().await;
     }
+}
+
+/// Whether H.264 Annex B data holds a NAL unit of `t` (5 = key picture, 7 = SPS).
+pub fn has_nal(d: &[u8], t: u8) -> bool {
+    d.windows(4).any(|w| w[0] == 0 && w[1] == 0 && w[2] == 1 && w[3] & 0x1f == t)
 }
 
 /// Splits an H.264 Annex B byte stream into access units: (parameter sets?, key frame?, bytes).

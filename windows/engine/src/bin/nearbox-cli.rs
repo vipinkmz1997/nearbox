@@ -4,7 +4,7 @@
 //!   nearbox-cli receive  --dir DIR [--port P] [--accept|--decline] [--once] [--cancel-after BYTES] [--pause-after BYTES]
 //!   nearbox-cli send     --to HOST:PORT [--expect ID] [--id TRANSFER_ID] [--pause-after BYTES] [--cancel-after BYTES] PATH...
 //!   nearbox-cli discover [--secs N]
-//!   nearbox-cli mirror-send --to HOST:PORT [--expect ID] [--h264 FILE] [--fps N] [--secs N] [--audio]
+//!   nearbox-cli mirror-send --to HOST:PORT [--expect ID] [--h264 FILE] [--fps N] [--secs N] [--audio] [--no-config] [--no-key-flag]
 //!   (receive also accepts mirroring; --watch reads the stream like the viewer and prints counts)
 //! Common: [--identity DIR] [--name NAME]
 
@@ -166,6 +166,8 @@ async fn main() {
             let fps: u64 = arg(&args, "--fps").and_then(|v| v.parse().ok()).unwrap_or(30);
             let secs: u64 = arg(&args, "--secs").and_then(|v| v.parse().ok()).unwrap_or(3);
             let audio = flag(&args, "--audio");
+            // Like phones whose encoders send no separate parameter sets or don't mark key frames.
+            let (no_config, no_key_flag) = (flag(&args, "--no-config"), flag(&args, "--no-key-flag"));
             // Access units to send: a real H.264 file, or small made-up frames.
             let aus: Vec<(bool, bool, Vec<u8>)> = match arg(&args, "--h264") {
                 Some(f) => mirror::split_annexb(&std::fs::read(f).expect("read --h264")),
@@ -201,7 +203,11 @@ async fn main() {
                     let (cfg, key, data) = &aus[i % aus.len()];
                     i += 1;
                     let pts = frame * 1_000_000 / fps.max(1);
-                    let r = if *cfg { ms.send(KIND_CONFIG, 0, pts, data).await } else { ms.send(KIND_VIDEO, if *key { FLAG_KEY } else { 0 }, pts, data).await };
+                    if *cfg && no_config {
+                        continue;
+                    }
+                    let flags = if *key && !no_key_flag { FLAG_KEY } else { 0 };
+                    let r = if *cfg { ms.send(KIND_CONFIG, 0, pts, data).await } else { ms.send(KIND_VIDEO, flags, pts, data).await };
                     if r.is_err() {
                         ok = false;
                         break 'outer;

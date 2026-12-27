@@ -199,7 +199,24 @@ class Engine(private val ctx: Context) : EngineListener {
 
     // ---------------- lifecycle ----------------
 
-    @Synchronized fun onUiStart() { uiVisible++; refreshServices() }
+    @Synchronized fun onUiStart() { uiVisible++; appOpen = true; refreshServices() }
+
+    /**
+     * Nearbox stays reachable (found by the PC, receiving) from when it is opened until it is closed:
+     * the back button on its last screen, swiping it away from recent apps, or Close in its
+     * notification. With the screen off or another app in front it keeps running in the foreground
+     * service, so the PC doesn't show the phone as gone.
+     */
+    @Volatile var appOpen = false
+        private set
+    @Synchronized fun appClosed() {
+        if (!appOpen) return
+        appOpen = false
+        refreshServices()
+    }
+    /** Running with nobody looking: hold the CPU and Wi-Fi awake so the PC keeps seeing this phone. */
+    fun keepAwakeInBackground() = appOpen && uiVisible == 0
+
     @Synchronized fun onUiStop() { uiVisible = maxOf(0, uiVisible - 1); refreshServices() }
 
     val activeTransfers: Int get() = _transfers.value.size
@@ -209,7 +226,7 @@ class Engine(private val ctx: Context) : EngineListener {
     fun refreshServices() {
         val now = System.currentTimeMillis()
         if (_backgroundUntil.value in 1 until now) _backgroundUntil.value = 0
-        val wanted = uiVisible > 0 || _backgroundUntil.value > now || activeTransfers > 0 || room.value != null
+        val wanted = uiVisible > 0 || appOpen || _backgroundUntil.value > now || activeTransfers > 0 || room.value != null
         val mode = prefs.settings.value.receiveMode
         val receive = wanted && mode != "off"
         if (receive && receiver == null) {
@@ -219,7 +236,7 @@ class Engine(private val ctx: Context) : EngineListener {
             receiver?.stop(); receiver = null
         }
         _receiving.value = receiver != null
-        val discover = uiVisible > 0 || _backgroundUntil.value > now || room.value != null
+        val discover = uiVisible > 0 || appOpen || _backgroundUntil.value > now || room.value != null
         if (discover && discovery == null) {
             val wm = ctx.applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
             multicastLock = wm.createMulticastLock("nearbox").apply { setReferenceCounted(false); acquire() }
@@ -248,7 +265,7 @@ class Engine(private val ctx: Context) : EngineListener {
         refreshServices()
     }
 
-    fun needsService(): Boolean = activeTransfers > 0 || _backgroundUntil.value > System.currentTimeMillis() || room.value != null
+    fun needsService(): Boolean = activeTransfers > 0 || appOpen || _backgroundUntil.value > System.currentTimeMillis() || room.value != null
 
     // ---------------- devices ----------------
 

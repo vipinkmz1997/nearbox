@@ -5,18 +5,20 @@ device to the other, encrypted. No internet, no cloud and no account needed.
 
 ## Download
 
-- **Windows 10 and 11:** [Nearbox-Setup.exe](downloads/Nearbox-Setup.exe)
-- **Android 10 and newer:** [Nearbox.apk](downloads/Nearbox.apk)
+The [downloads folder](downloads/) has the latest builds. Each file name carries its version:
+
+- **Windows 10 and 11:** `Nearbox-Setup-<version>.exe`
+- **Android 10 and newer:** `Nearbox-<version>.apk`
 
 Open a file and press the download button. On a phone, download the APK in the phone's browser.
 
 ## Install
 
-**Windows:** run `Nearbox-Setup.exe`. If Windows says it protected your PC, click **More info**,
+**Windows:** run the `Nearbox-Setup` file. If Windows says it protected your PC, click **More info**,
 then **Run anyway** (the installer isn't code-signed yet). Allow administrator access once, so
 the installer can let your phone reach the PC through Windows Firewall.
 
-**Android:** open `Nearbox.apk` and allow **Install unknown apps** for your browser or Files app
+**Android:** open the `Nearbox` APK and allow **Install unknown apps** for your browser or Files app
 when Android asks. To update from an older test build, uninstall the old one first.
 
 ## Use it
@@ -70,6 +72,11 @@ asks to allow screen sharing, and the PC asks once whether to show it (with the 
 screen opens in its own window on the PC, with the phone's sound, smooth enough for videos and
 games on good Wi-Fi. The PC can only watch, not control the phone. Press **Stop** on either side,
 or close the window. It stays on your own Wi-Fi or direct link, never the internet.
+
+**Stays connected until you close it.** While Nearbox is open on the phone, even with the screen off
+or another app in front, your PC keeps seeing it (Android shows a "Nearbox is on" notification).
+Close it with the back button, by swiping it away from recent apps, or with **Close Nearbox** in
+that notification.
 
 **No shared Wi-Fi?** Use **Connect directly**: the PC can start its own small Wi-Fi network
 and show a QR code for the phone to scan, or the phone can start a hotspot for the PC (or another

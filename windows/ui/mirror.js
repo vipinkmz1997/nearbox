@@ -20,7 +20,7 @@ const SOUND_OFF = '<svg viewBox="0 0 24 24"><path d="M11 5 6 9H3v6h3l5 4V5Z"/><p
 const canvas = $("screen");
 const g = canvas.getContext("2d", { alpha: false, desynchronized: true });
 // Test hooks read these (tools/ui-preview/mirror-test.mjs).
-const stats = (window.__nbStats = { packets: 0, config: 0, decoded: 0, skipped: 0, audio: 0, errors: 0, codec: "", stage: "", ended: "" });
+const stats = (window.__nbStats = { packets: 0, config: 0, video: 0, keys: 0, decoded: 0, skipped: 0, audio: 0, errors: 0, codec: "", stage: "", ended: "" });
 
 let decoder = null;
 let codec = "";
@@ -108,6 +108,7 @@ async function makeDecoder(c) {
   decoder = dec;
   stats.codec = c;
   stats.stage = conf === hw ? "hardware" : "software";
+  if (pendingKey) { const k = pendingKey; pendingKey = null; waitKey = false; decode(true, k.pts, k.data); }
 }
 
 function draw(frame) {
@@ -123,13 +124,18 @@ function draw(frame) {
   if (stats.decoded === 1) { center(null); $("dot").classList.add("live"); }
 }
 
-function video(flags, pts, data) {
-  if (!decoder || decoder.state !== "configured") return;
-  const key = (flags & 1) === 1;
-  // Too far behind (a slow PC): drop until the next key frame rather than lag.
-  if (decoder.decodeQueueSize > 6 && !key) waitKey = true;
-  if (waitKey && !key) { stats.skipped++; return; }
-  waitKey = false;
+let pendingKey = null; // a key frame that arrived before the decoder was ready
+
+/** The SPS and PPS at the front of a key frame (with start codes), or null. */
+function inBandParams(d, list) {
+  const i = list.findIndex((n) => n[0] === 7);
+  if (i < 0) return null;
+  const startOf = (n) => (n[1] >= 4 && d[n[1] - 4] === 0 ? n[1] - 4 : n[1] - 3);
+  const j = list.findIndex((n, k) => k > i && n[0] !== 7 && n[0] !== 8);
+  return d.slice(startOf(list[i]), j < 0 ? d.length : startOf(list[j]));
+}
+
+function decode(key, pts, data) {
   let d = data;
   if (key && params && !nals(data).some((n) => n[0] === 7)) {
     d = new Uint8Array(params.length + data.length);
@@ -142,6 +148,30 @@ function video(flags, pts, data) {
     stats.errors++;
     waitKey = true;
   }
+}
+
+function video(flags, pts, data) {
+  stats.video++;
+  const list = nals(data);
+  // Some phones don't mark key frames, so look for a key picture (NAL type 5) too.
+  const key = (flags & 1) === 1 || list.some((n) => n[0] === 5);
+  if (key) stats.keys++;
+  if (!decoder || decoder.state !== "configured") {
+    // No separate picture settings came: take them from the key frame itself.
+    if (key) {
+      const p = inBandParams(data, list);
+      const c = p && codecFrom(p);
+      if (c && (!codec || !params)) { params = p; codec = c; makeDecoder(c); }
+      if (codec) pendingKey = { pts, data };
+    }
+    return;
+  }
+  // Too far behind (a slow PC): drop until the next key frame rather than lag.
+  if (decoder.decodeQueueSize > 6 && !key) waitKey = true;
+  if (waitKey && !key) { stats.skipped++; return; }
+  waitKey = false;
+  pendingKey = null;
+  decode(key, pts, data);
 }
 
 // ---------- sound ----------
@@ -207,9 +237,11 @@ setInterval(() => {
   // While nothing is shown yet, say what is (or isn't) arriving, so a problem can be told apart.
   if (!stats.decoded && !$("center").classList.contains("hidden") && $("spinner") && !$("spinner").classList.contains("hidden")) {
     const s = (Date.now() - t0) / 1000;
+    const mb = `${(total / 1e6).toFixed(1)} MB arrived`;
     $("sub").textContent = !total ? (s > 4 ? "Nothing has arrived from the phone yet. Check that it shows “Showing your screen”." : "")
-      : stats.codec ? `${(total / 1e6).toFixed(1)} MB arrived, waiting for the first full picture (${stats.stage})…`
-      : `${(total / 1e6).toFixed(1)} MB arrived, ${stats.config ? "starting the video decoder…" : "no picture settings from the phone yet…"}`;
+      : !stats.video ? (s > 4 ? `${mb}, only sound so far: the phone isn't sending pictures yet.` : "")
+      : stats.codec ? `${mb}, ${stats.video} pictures, waiting for the first one to show (${stats.stage}, ${stats.errors} errors)…`
+      : `${mb}, ${stats.video} pictures (${stats.keys} key), ${stats.config ? "starting the video decoder…" : "no picture settings yet…"}`;
   }
   const mbps = (bytes * 8) / 1e6;
   $("stat").textContent = stats.decoded ? `${frames} fps · ${mbps.toFixed(1)} Mbps` : "";

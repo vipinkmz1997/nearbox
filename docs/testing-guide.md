@@ -7,7 +7,7 @@ About 15 minutes. You need: a Windows 10 (21H2+) or 11 PC, an Android 10+ phone,
 
 **Windows**
 
-1. In the repository, open the **downloads** folder and download `Nearbox-Setup.exe`
+1. In the repository, open the **downloads** folder and download the `Nearbox-Setup-<version>.exe` file
    (open it, then press the download button). The folder always holds the newest build.
 2. Run it. Windows SmartScreen will say it doesn't recognise the app, because the installer isn't
    code-signed yet: click **More info → Run anyway**.
@@ -16,7 +16,7 @@ About 15 minutes. You need: a Windows 10 (21H2+) or 11 PC, an Android 10+ phone,
 
 **Android**
 
-1. From the same **downloads** folder, download `Nearbox.apk` (easiest on the phone itself, in
+1. From the same **downloads** folder, download the `Nearbox-<version>.apk` file (easiest on the phone itself, in
    its browser), then open it.
 2. Allow "Install unknown apps" for your browser or Files app when Android asks.
 3. Open Nearbox and allow notifications (used for incoming files and progress).
@@ -103,8 +103,9 @@ These depend on your hardware, so they are the least tested parts.
 
 ## 8. Things that are expected
 
-- The phone receives only while Nearbox is open, or for 10 minutes after you switch on
-  **Keep receiving in the background** (Android doesn't allow apps to listen all day).
+- The phone stays visible to the PC and keeps receiving from when you open Nearbox until you close
+  it (back button, swipe it away from recent apps, or **Close Nearbox** in its notification), also
+  with the screen off.
 - Closing the PC window keeps Nearbox in the system tray so it can still receive; quit from
   the tray icon.
 - Empty folders inside a folder sent *to the phone* are skipped (Android's Downloads

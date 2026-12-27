@@ -300,6 +300,7 @@ private class MirrorRun(
         val caps = encoderInfo?.getCapabilitiesForType(MediaFormat.MIMETYPE_VIDEO_AVC)?.videoCapabilities
         val long = maxOf(sw, sh).coerceAtLeast(1)
         for (target in intArrayOf(1920, 1600, 1280, 1024, 800, 640)) {
+            if (encoderLevel >= 2 && target > 1280) continue
             val s = minOf(1.0, target.toDouble() / long)
             val w = ((sw * s).toInt() / 16 * 16).coerceAtLeast(16)
             val hh = ((sh * s).toInt() / 16 * 16).coerceAtLeast(16)
@@ -328,7 +329,7 @@ private class MirrorRun(
     }
 
     private fun newCodec(s: Size): MediaCodec {
-        for (extras in listOf(true, false)) {
+        for (extras in if (encoderLevel == 0) listOf(true, false) else listOf(false)) {
             val c = encoderInfo?.let { MediaCodec.createByCodecName(it.name) } ?: MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_VIDEO_AVC)
             try {
                 c.configure(format(s, extras), null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
@@ -354,9 +355,11 @@ private class MirrorRun(
         }
         val old = codec
         val oldDrain = drain
+        outputs.set(0)
         codec = c
         size = s
         drain = Thread({ drainLoop(c) }, "nearbox-mirror-enc").apply { isDaemon = true; start() }
+        watch(c)
         if (old != null) {
             oldDrain?.join(500)
             stopCodec(old)
@@ -376,10 +379,22 @@ private class MirrorRun(
         }
     }
 
+    /** Parameter sets last seen (from the encoder's output format or its config buffer). */
+    @Volatile private var lastConfig: ByteArray? = null
+    /** Pictures the current encoder has put out. */
+    private val outputs = java.util.concurrent.atomic.AtomicLong()
+
     private fun drainLoop(c: MediaCodec) {
         val info = MediaCodec.BufferInfo()
         while (!stopped.get() && codec === c) {
             val i = try { c.dequeueOutputBuffer(info, 20_000) } catch (e: Exception) { break }
+            if (i == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                // Many encoders give the parameter sets only here (csd-0 = SPS, csd-1 = PPS).
+                val f = runCatching { c.outputFormat }.getOrNull()
+                val csd = annexB(f, "csd-0") + annexB(f, "csd-1")
+                if (csd.isNotEmpty()) { lastConfig = csd; session?.video(true, false, 0, csd) }
+                continue
+            }
             if (i < 0) continue
             try {
                 val buf = c.getOutputBuffer(i)
@@ -388,14 +403,60 @@ private class MirrorRun(
                     buf.position(info.offset)
                     buf.get(b, 0, info.size)
                     val config = info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG != 0
-                    val key = !config && info.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME != 0
-                    session?.video(config, key, info.presentationTimeUs, b)
+                    val hasPicture = H264.has(b, 5) || H264.has(b, 1)
+                    if (config && !hasPicture) {
+                        lastConfig = b
+                        session?.video(true, false, info.presentationTimeUs, b)
+                    } else {
+                        // Some encoders don't mark key frames, or put the parameter sets in front of them.
+                        val key = info.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME != 0 || H264.has(b, 5)
+                        if (key) {
+                            val inBand = H264.parameterSets(b)
+                            if (inBand != null) lastConfig = inBand
+                            // Every key frame goes with its parameter sets, so the PC can always start.
+                            lastConfig?.let { cfg -> session?.video(true, false, info.presentationTimeUs, cfg) }
+                        }
+                        outputs.incrementAndGet()
+                        session?.video(false, key, info.presentationTimeUs, b)
+                    }
                 }
                 c.releaseOutputBuffer(i, false)
             } catch (e: Exception) {
                 break
             }
         }
+    }
+
+    private fun annexB(f: MediaFormat?, name: String): ByteArray {
+        val bb = runCatching { f?.getByteBuffer(name) }.getOrNull() ?: return ByteArray(0)
+        val d = ByteArray(bb.remaining())
+        bb.duplicate().get(d)
+        if (d.isEmpty()) return d
+        val startCode = (d.size > 3 && d[0] == 0.toByte() && d[1] == 0.toByte() && (d[2] == 1.toByte() || (d[2] == 0.toByte() && d[3] == 1.toByte())))
+        return if (startCode) d else byteArrayOf(0, 0, 0, 1) + d
+    }
+
+    /**
+     * Some phones' encoders take the screen but never put out a picture with the fastest settings.
+     * If nothing comes within 4 s, start again with plain settings, then also a smaller size.
+     */
+    private var encoderLevel = 0
+    private fun watch(c: MediaCodec) {
+        h.postDelayed({
+            if (stopped.get() || codec !== c || outputs.get() > 0) return@postDelayed
+            if (encoderLevel >= 2) {
+                stop("This phone's video encoder isn't sending pictures. Please tell the developer the phone model.")
+                return@postDelayed
+            }
+            encoderLevel++
+            val (w, hh) = screen()
+            try {
+                startVideo(pickSize(w, hh))
+                engine.mirror.value = engine.mirror.value?.copy(size = size.toString())
+            } catch (e: Exception) {
+                stop("This phone's video encoder didn't start: ${e.message}")
+            }
+        }, 4000)
     }
 
     private fun requestKey() {
@@ -470,6 +531,42 @@ private class MirrorRun(
     companion object {
         /** 20 ms of 48 kHz stereo 16-bit sound. */
         const val CHUNK = 3840
+    }
+}
+
+/** Small helpers for H.264 in Annex B form (NAL units after 00 00 01 start codes). */
+internal object H264 {
+    private inline fun each(d: ByteArray, f: (type: Int, start: Int, header: Int) -> Boolean) {
+        var i = 0
+        while (i + 3 < d.size) {
+            if (d[i] == 0.toByte() && d[i + 1] == 0.toByte() && d[i + 2] == 1.toByte()) {
+                val start = if (i > 0 && d[i - 1] == 0.toByte()) i - 1 else i
+                if (!f(d[i + 3].toInt() and 0x1f, start, i + 3)) return
+                i += 3
+            } else i++
+        }
+    }
+
+    /** Whether [d] holds a NAL unit of [type] (5 = key picture, 1 = other picture, 7 = SPS). */
+    fun has(d: ByteArray, type: Int): Boolean {
+        var found = false
+        each(d) { t, _, _ -> if (t == type) { found = true; false } else true }
+        return found
+    }
+
+    /** The SPS and PPS at the front of a key frame, with their start codes, or null. */
+    fun parameterSets(d: ByteArray): ByteArray? {
+        var from = -1
+        var to = -1
+        each(d) { t, start, _ ->
+            when {
+                t == 7 && from < 0 -> { from = start; true }
+                from >= 0 && t != 7 && t != 8 -> { to = start; false }
+                else -> true
+            }
+        }
+        if (from < 0 || to <= from) return null
+        return d.copyOfRange(from, to)
     }
 }
 

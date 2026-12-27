@@ -96,4 +96,10 @@ class MainActivity : ComponentActivity() {
         engine.onUiStop()
         super.onStop()
     }
+
+    override fun onDestroy() {
+        // Leaving Nearbox with the back button closes it; the PC then shows the phone as gone.
+        if (isFinishing) engine.appClosed()
+        super.onDestroy()
+    }
 }

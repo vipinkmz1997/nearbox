@@ -14,16 +14,29 @@
     win.classList.add("primary");
   }
 
-  // Live details: exact sizes, date and SHA-256 of the current downloads.
+  // Live details: the current file names (they carry the version), exact sizes, date and SHA-256.
   const fmtMB = (bytes) => `${(bytes / 1e6).toFixed(1)} MB`;
-  fetch(`https://api.github.com/repos/${REPO}/contents/downloads?ref=main`)
+  fetch(`${RAW}latest.json`, { cache: "no-cache" })
+    .then((r) => (r.ok ? r.json() : Promise.reject()))
+    .then((l) => {
+      for (const [os, name, sha] of [["windows", l.windows, l.windows_sha256], ["android", l.android, l.android_sha256]]) {
+        const a = document.querySelector(`.dl[data-os="${os}"]`);
+        if (a && name) { a.href = RAW + name; a.setAttribute("download", name); }
+        document.querySelectorAll(`[data-file="${os}"]`).forEach((el) => (el.textContent = name));
+        document.querySelectorAll(`[data-size="${os}"]`).forEach((el) => (el.dataset.name = name));
+        document.querySelectorAll(`[data-sha="${os}"]`).forEach((el) => (el.textContent = sha || "Not available right now"));
+      }
+      return fetch(`https://api.github.com/repos/${REPO}/contents/downloads?ref=main`);
+    })
     .then((r) => (r.ok ? r.json() : Promise.reject()))
     .then((items) => {
       for (const it of items) {
-        document.querySelectorAll(`[data-size="${it.name}"]`).forEach((el) => (el.textContent = fmtMB(it.size)));
+        document.querySelectorAll(`[data-size]`).forEach((el) => { if (el.dataset.name === it.name) el.textContent = fmtMB(it.size); });
       }
     })
-    .catch(() => {});
+    .catch(() => {
+      document.querySelectorAll("[data-sha]").forEach((el) => { if (el.textContent === "Loading…") el.textContent = "Not available right now"; });
+    });
 
   fetch(`${RAW}README.md`, { cache: "no-cache" })
     .then((r) => (r.ok ? r.text() : Promise.reject()))
@@ -39,16 +52,8 @@
         document.getElementById("versionDate").textContent = `Updated ${day}${time ? ", " + time : ""}`;
         document.getElementById("versionDate").title = m[2] ? `${m[1]} ${m[2]} UTC` : m[1];
       }
-      for (const name of ["Nearbox-Setup.exe", "Nearbox.apk"]) {
-        const esc = name.replace(/[.]/g, "\\.");
-        const h = md.match(new RegExp(`${esc}\\][^\\n]*\`([0-9a-f]{64})\``));
-        const el = document.querySelector(`[data-sha="${name}"]`);
-        if (el) el.textContent = h ? h[1] : "Not available right now";
-      }
     })
-    .catch(() => {
-      document.querySelectorAll("[data-sha]").forEach((el) => (el.textContent = "Not available right now"));
-    });
+    .catch(() => {});
 
   // The beam: pieces of a file travel PC -> phone and get checked one by one.
   const svgNS = "http://www.w3.org/2000/svg";
