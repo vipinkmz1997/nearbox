@@ -122,7 +122,10 @@ fun HandCamera(modifier: Modifier, onHand: (Long, List<FloatArray>?) -> Unit, on
                 .setErrorListener { e -> main.post { err(e.message ?: "Hand tracking stopped") } }
                 .build()
             HandLandmarker.createFromOptions(ctx, opts)
-        }.onFailure { e -> main.post { err("Hand tracking isn't available on this phone (${e.message})") } }.getOrNull()
+        }.onFailure { e ->
+            android.util.Log.e("Nearbox", "hand tracker failed to start", e)
+            main.post { err("Hand tracking couldn't start on this phone. Dragging the file card still works.\n\n" + describeError(e)) }
+        }.getOrNull()
     }
     DisposableEffect(Unit) {
         onDispose {
@@ -166,6 +169,20 @@ fun HandCamera(modifier: Modifier, onHand: (Long, List<FloatArray>?) -> Unit, on
         }, ContextCompat.getMainExecutor(c))
         view
     })
+}
+
+/** Short technical detail for a screenshot: the error, its cause, and where it happened. */
+internal fun describeError(e: Throwable): String {
+    val parts = ArrayList<String>()
+    var t: Throwable? = e
+    var depth = 0
+    while (t != null && depth < 3) {
+        parts.add("${t.javaClass.simpleName}: ${t.message ?: ""}".trim())
+        t.stackTrace.take(2).forEach { parts.add("  at ${it.className.substringAfterLast('.')}.${it.methodName}:${it.lineNumber}") }
+        t = t.cause
+        depth++
+    }
+    return parts.joinToString("\n").take(900)
 }
 
 /** Gesture sharing: hold a file with a fist (or a finger), toss it towards a device; or catch one with an open hand. */
@@ -236,7 +253,7 @@ fun GestureScreen(engine: Engine, onClose: () -> Unit) {
                             tracker.update(t, pts)?.let { onEvent(it) }
                         }, onError = { camError = it })
                     } else if (camError != null) {
-                        Text(camError ?: "", color = Color.White, textAlign = TextAlign.Center, modifier = Modifier.padding(20.dp))
+                        Text(camError ?: "", color = Color.White, textAlign = TextAlign.Center, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(16.dp))
                     } else {
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
                             Text("The camera watches your hand. It stays on this phone and only runs on this screen.", color = Color.White, textAlign = TextAlign.Center, modifier = Modifier.padding(16.dp))

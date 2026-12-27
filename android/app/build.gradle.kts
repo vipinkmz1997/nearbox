@@ -79,7 +79,7 @@ dependencies {
     implementation("com.google.zxing:core:3.5.3")
 
     // Gesture sharing: on-device hand tracking (no internet at run time).
-    implementation("com.google.mediapipe:tasks-vision:0.10.20")
+    implementation("com.google.mediapipe:tasks-vision:0.10.33")
 }
 
 // MediaPipe's hand model (Apache 2.0), fetched once at build time and checked, not kept in the repo.

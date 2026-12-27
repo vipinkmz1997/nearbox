@@ -2,9 +2,16 @@
 -keepattributes SourceFile,LineNumberTable
 -dontwarn javax.annotation.**
 
-# MediaPipe (gesture sharing) loads its native code and options through JNI and protobuf.
+# MediaPipe (gesture sharing): its C++ side finds Java classes, fields and callback methods by name,
+# which R8 can't see, so nothing of it may be renamed or removed.
+-keepattributes *Annotation*,Signature,InnerClasses,EnclosingMethod,Exceptions
 -keep class com.google.mediapipe.** { *; }
+-keep interface com.google.mediapipe.** { *; }
+-keep class * implements com.google.mediapipe.framework.PacketCallback { *; }
+-keep class * implements com.google.mediapipe.framework.PacketListCallback { *; }
+-keep class * implements com.google.mediapipe.framework.PacketWithHeaderCallback { *; }
 -keep class com.google.protobuf.** { *; }
+-keep class com.google.android.datatransport.** { *; }
 -dontwarn com.google.mediapipe.**
 -dontwarn com.google.protobuf.**
 -dontwarn com.google.auto.value.**
