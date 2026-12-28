@@ -141,6 +141,8 @@ fun NearboxScreen(activity: MainActivity, engine: Engine) {
         var chatWith by remember { mutableStateOf<String?>(null) } // conversation open in the chat sheet
         var roomItems by remember { mutableStateOf<Pending?>(null) } // files picked for a room, waiting for its name
         val roomOpen by engine.room.collectAsStateWithLifecycle()
+        val linkOpen by engine.link.collectAsStateWithLifecycle()
+        val linkAsks by engine.linkAsks.collectAsStateWithLifecycle()
         val mirror by engine.mirror.collectAsStateWithLifecycle()
 
         LaunchedEffect(Unit) { engine.messages.collect { snack.showSnackbar(it) } }
@@ -203,6 +205,18 @@ fun NearboxScreen(activity: MainActivity, engine: Engine) {
         }
         val pickRoomFiles = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris -> uris.forEach { Picks.persist(ctx, it) }; roomPrepare(uris, emptyList()) }
         val pickRoomTree = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri -> if (uri != null) { Picks.persist(ctx, uri); roomPrepare(emptyList(), listOf(uri)) } }
+        fun linkPrepare(uris: List<Uri>, trees: List<Uri>) {
+            if (uris.isEmpty() && trees.isEmpty()) return
+            preparing = true
+            engine.prepare(uris, trees) { items, _ ->
+                activity.runOnUiThread {
+                    preparing = false
+                    if (items.isEmpty()) scope.launch { snack.showSnackbar("Couldn't read the selected files.") } else engine.linkShare(items)
+                }
+            }
+        }
+        val pickLinkFiles = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris -> uris.forEach { Picks.persist(ctx, it) }; linkPrepare(uris, emptyList()) }
+        val pickLinkTree = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri -> if (uri != null) { Picks.persist(ctx, uri); linkPrepare(emptyList(), listOf(uri)) } }
         val pickSyncTree = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
             if (uri != null) {
                 Picks.persist(ctx, uri)
@@ -241,6 +255,8 @@ fun NearboxScreen(activity: MainActivity, engine: Engine) {
                         onFolder = { pickTree.launch(null) },
                         onText = { textDraft = ""; sheet = "text" },
                         onRoom = { sheet = "room" },
+                        onLink = { sheet = "link" },
+                        linkOpen = linkOpen != null,
                         onChat = { chatWith = null; sheet = "chat" },
                         onScreen = {
                             val pcs = devices.filter { it.canShowScreen() }
@@ -281,7 +297,9 @@ fun NearboxScreen(activity: MainActivity, engine: Engine) {
             SnackbarHost(snack, Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(12.dp))
         }
 
-        offers.firstOrNull()?.let { o -> OfferDialog(o) { accept, remember, auto -> engine.respond(o.id, accept, remember, auto) } }
+        val firstOffer = offers.firstOrNull()
+        if (firstOffer != null) OfferDialog(firstOffer) { accept, remember, auto -> engine.respond(firstOffer.id, accept, remember, auto) }
+        else linkAsks.firstOrNull()?.let { v -> LinkAskDialog(engine, v) }
         incomingText?.let { t -> TextReceivedDialog(t) { incomingText = null } }
 
         when (sheet) {
@@ -319,6 +337,10 @@ fun NearboxScreen(activity: MainActivity, engine: Engine) {
             "room" -> ModalBottomSheet(onDismissRequest = { sheet = null; roomItems = null }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
                 RoomSheet(engine, roomItems, onPickFiles = { pickRoomFiles.launch(arrayOf("*/*")) }, onPickFolder = { pickRoomTree.launch(null) },
                     onStart = { name -> roomItems?.let { engine.startRoom(it.items, name) }; roomItems = null })
+            }
+            "link" -> ModalBottomSheet(onDismissRequest = { sheet = null }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+                LinkSheet(activity, engine, onAddFiles = { pickLinkFiles.launch(arrayOf("*/*")) }, onAddFolder = { pickLinkTree.launch(null) },
+                    onClose = { sheet = null }, onMessage = { m -> scope.launch { snack.showSnackbar(m) } })
             }
             "mirror" -> ModalBottomSheet(onDismissRequest = { sheet = null }) {
                 PickDeviceSheet(devices.filter { it.canShowScreen() }, 0, title = "Show your screen on…",
@@ -518,6 +540,7 @@ private fun SendCard(
     targets: List<Device>, preparing: Boolean, onFiles: () -> Unit, onMedia: () -> Unit, onFolder: () -> Unit, onText: () -> Unit,
     onRoom: () -> Unit = {}, onChat: () -> Unit = {}, unread: Int = 0, roomOpen: Boolean = false,
     onScreen: () -> Unit = {}, mirroring: Boolean = false,
+    onLink: () -> Unit = {}, linkOpen: Boolean = false,
 ) {
     Surface(shape = RoundedCornerShape(24.dp), color = Color.Transparent, modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.background(BrandGradient).padding(20.dp)) {
@@ -546,6 +569,7 @@ private fun SendCard(
                 SendButton(Glyphs.Room, if (roomOpen) "Room on" else "Room", Modifier.weight(1f), onRoom)
                 SendButton(Glyphs.Chat, if (unread > 0) "Chat ($unread)" else "Chat", Modifier.weight(1f), onChat)
                 SendButton(Glyphs.Screen, if (mirroring) "Screen on" else "Screen", Modifier.weight(1f), onScreen)
+                SendButton(Glyphs.Link, if (linkOpen) "Link on" else "Link", Modifier.weight(1f), onLink)
             }
         }
     }

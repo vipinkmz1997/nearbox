@@ -84,6 +84,19 @@ About 15 minutes. You need: a Windows 10 (21H2+) or 11 PC, an Android 10+ phone,
 | 35 | Double-click the picture (or press F11), then use the full screen button and **Stop** while a video plays. | Full screen. Esc goes back. The buttons keep working, and the picture keeps moving. After Stop the window closes by itself. |
 | 36 | Mirror over **Connect directly** (PC network or phone hotspot). | Same as 31 and 32. |
 
+## 6b. Link a computer without Nearbox (test build)
+
+| # | Do this | You should see |
+|---|---|---|
+| 37 | Phone: tap **Link**. On a computer on the same Wi-Fi, type the address the phone shows into Chrome, Edge or Firefox. | The page says **Allow this computer on your phone** with a 4-digit code. The phone asks **Let this computer connect?** with the same code. |
+| 38 | Tap **Allow**. | The page opens by itself: **Connected to *your phone***. |
+| 39 | On the phone tap **Add files** and pick a photo and a video. | Both show up on the computer's page under **From the phone** within a second or two. **Download** saves them; check they open. |
+| 40 | On the computer, drag a folder and a 1 GB+ file onto the page. | Progress and speed on the page and on the phone. Everything lands in Download/Nearbox on the phone, the folder kept as a folder. |
+| 41 | During the big upload, turn the phone's Wi-Fi off for 10 seconds, then on. | The page shows **Reconnecting…** and carries on from where it stopped. |
+| 42 | Open the address in a second browser, and tap **Turn away** on the phone. | That browser shows **This browser was turned away**. The first one keeps working. |
+| 43 | Turn off the phone's Wi-Fi. In **Link**, tap **No shared Wi-Fi? Use this phone's hotspot**. Join that Wi-Fi on the computer with the password shown, then open the address. | Same as 37 to 40, with no router. |
+| 44 | Tap **Close the link** (or close Nearbox). | The page says the phone can't be reached. |
+
 ## 7. Connect directly (no shared Wi-Fi)
 
 These depend on your hardware, so they are the least tested parts.

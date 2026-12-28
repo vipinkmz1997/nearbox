@@ -178,6 +178,10 @@ class Engine(private val ctx: Context) : EngineListener {
     private val chatSends = ConcurrentHashMap<String, Pair<String, String>>()
     /** The room this phone is broadcasting. */
     val room = MutableStateFlow<app.nearbox.core.RoomServer?>(null)
+    /** The browser link this phone has open: a computer with no Nearbox uses it in a web browser. */
+    val link = MutableStateFlow<app.nearbox.core.LinkServer?>(null)
+    /** Browsers waiting for Allow or Block on the phone. */
+    val linkAsks = MutableStateFlow<List<app.nearbox.core.LinkServer.Visitor>>(emptyList())
     /** This phone's screen showing on a PC, while it is. */
     val mirror = MutableStateFlow<MirrorUi?>(null)
     /** The phone's own hotspot ("Connect directly"), if started. */
@@ -212,6 +216,8 @@ class Engine(private val ctx: Context) : EngineListener {
     @Synchronized fun appClosed() {
         if (!appOpen) return
         appOpen = false
+        // Closing Nearbox also closes the browser link, so no web page stays open on this phone.
+        stopLink()
         refreshServices()
     }
     /** Running with nobody looking: hold the CPU and Wi-Fi awake so the PC keeps seeing this phone. */
@@ -226,7 +232,7 @@ class Engine(private val ctx: Context) : EngineListener {
     fun refreshServices() {
         val now = System.currentTimeMillis()
         if (_backgroundUntil.value in 1 until now) _backgroundUntil.value = 0
-        val wanted = uiVisible > 0 || appOpen || _backgroundUntil.value > now || activeTransfers > 0 || room.value != null
+        val wanted = uiVisible > 0 || appOpen || _backgroundUntil.value > now || activeTransfers > 0 || room.value != null || link.value != null
         val mode = prefs.settings.value.receiveMode
         val receive = wanted && mode != "off"
         if (receive && receiver == null) {
@@ -265,7 +271,7 @@ class Engine(private val ctx: Context) : EngineListener {
         refreshServices()
     }
 
-    fun needsService(): Boolean = activeTransfers > 0 || appOpen || _backgroundUntil.value > System.currentTimeMillis() || room.value != null
+    fun needsService(): Boolean = activeTransfers > 0 || appOpen || _backgroundUntil.value > System.currentTimeMillis() || room.value != null || link.value != null
 
     // ---------------- devices ----------------
 
@@ -766,6 +772,78 @@ class Engine(private val ctx: Context) : EngineListener {
         val all = myAddresses()
         val hs = if (hotspot.value != null) Direct.hotspotIp(null) else null
         return (listOfNotNull(hs) + all).distinct()
+    }
+
+    // ---------------- browser link ----------------
+
+    private val linkLock = Any()
+    /** Files from one browser within a minute share one line in the history: visitor id -> (history id, last time). */
+    private val linkBatch = ConcurrentHashMap<String, Pair<String, Long>>()
+
+    private val linkListener = object : app.nearbox.core.LinkServer.Listener {
+        override fun onVisitor(v: app.nearbox.core.LinkServer.Visitor) {
+            refreshLinkAsks()
+            if (uiVisible == 0) Notifications.showLinkAsk(ctx, v.agent, v.code)
+        }
+        override fun onChanged() { refreshLinkAsks() }
+        override fun onReceived(v: app.nearbox.core.LinkServer.Visitor, path: String, savedAs: String, size: Long) = recordLinkReceive(v, savedAs, size)
+    }
+
+    /** Opens the browser link (a small web page on this phone) if it isn't open yet. */
+    fun startLink() {
+        io.execute {
+            synchronized(linkLock) {
+                if (link.value != null) return@execute
+                val server = app.nearbox.core.LinkServer(local.name, MediaStoreReceiveStore(ctx), linkListener)
+                runCatching { server.start() }.onSuccess {
+                    link.value = server
+                    main.post { refreshServices() }
+                }.onFailure { messages.tryEmit("Couldn't open the link: ${it.message}") }
+            }
+        }
+    }
+
+    fun stopLink() {
+        synchronized(linkLock) {
+            link.value?.stop()
+            link.value = null
+        }
+        linkAsks.value = emptyList()
+        Notifications.cancelLinkAsk(ctx)
+        refreshServices()
+    }
+
+    /** Offers [items] to the computers on the link. */
+    fun linkShare(items: List<PickedItem>) {
+        val s = link.value ?: return
+        s.share(items.map { UriSource(ctx, it) })
+    }
+
+    /** Allow or turn away a browser that opened the link. */
+    fun linkAnswer(id: String, allow: Boolean) {
+        val s = link.value ?: return
+        if (allow) s.allow(id) else s.block(id)
+        refreshLinkAsks()
+    }
+
+    fun refreshLinkAsks() {
+        val asks = link.value?.waiting() ?: emptyList()
+        linkAsks.value = asks
+        if (asks.isEmpty()) Notifications.cancelLinkAsk(ctx)
+    }
+
+    private fun recordLinkReceive(v: app.nearbox.core.LinkServer.Visitor, savedAs: String, size: Long) {
+        val now = System.currentTimeMillis()
+        val old = linkBatch[v.id]?.takeIf { now - it.second < 60_000 }?.let { b -> prefs.history.value.firstOrNull { it.id == b.first } }
+        val id = old?.id ?: ("link-" + Crypto.randomHex(8))
+        linkBatch[v.id] = id to now
+        val files = (old?.files ?: 0) + 1
+        prefs.addHistory(HistoryItem(
+            id = id, send = false, peerId = "link", peerName = v.agent, peerDev = DevType.PC,
+            files = files, bytes = (old?.bytes ?: 0L) + size, outcome = "completed", detail = "Sent from a browser with the link",
+            timeMs = now, names = ((old?.names ?: emptyList()) + savedAs).take(4),
+        ))
+        if (uiVisible == 0) Notifications.showReceived(ctx, v.agent, files)
     }
 
     /** Writing the clipboard is allowed from the background on Android 10+ (reading isn't). */

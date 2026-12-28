@@ -64,6 +64,11 @@ folder and give the room a name. Everyone nearby scans the code with their phone
 what they want in the browser, with no app or account. Nearbox users also see the room on your
 device card. Press **Stop sharing** when you're done.
 
+**Link a computer that doesn't have Nearbox.** On the phone, tap **Link**. Type the address it
+shows into any browser on a computer on the same Wi-Fi (or on the phone's hotspot) and tap
+**Allow** on the phone. Drop files on the page to send them to the phone, and download the files
+you add on the phone. Nothing is installed on the computer and nothing goes through the internet.
+
 **Offline chat.** Tap **Chat** (phone) or the message button (PC) to send quick messages to
 nearby devices. The first message from a new device asks once; after that, messages just arrive.
 

@@ -1,0 +1,346 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<title>Nearbox</title>
+<style>
+  :root { --bg:#eef3fb; --card:#fff; --ink:#0b1220; --muted:#5b6678; --line:#dbe3ef; --accent:#2f6bff; --accent-ink:#fff; --soft:#e4ecfb; --ok:#14804a; --bad:#c62f2f; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#0b1018; --card:#131b27; --ink:#e8eef8; --muted:#94a0b4; --line:#243044; --accent:#6c97ff; --accent-ink:#06101f; --soft:#1a2536; --ok:#4cc98a; --bad:#ff7b7b; }
+  }
+  * { box-sizing: border-box; }
+  html, body { margin:0; background:var(--bg); color:var(--ink); font:15px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  main { max-width: 980px; margin: 0 auto; padding: 22px 18px 60px; }
+  .brand { display:flex; align-items:center; gap:8px; color:var(--muted); font-size:13px; font-weight:600; letter-spacing:.02em; }
+  .dot { width:10px; height:10px; border-radius:50%; background:var(--accent); box-shadow:0 0 0 4px var(--soft); }
+  .dot.off { background:var(--muted); }
+  h1 { font-size: 26px; line-height:1.2; margin: 14px 0 4px; word-break: break-word; }
+  h2 { font-size: 17px; margin: 0; }
+  .sub { color: var(--muted); margin: 0 0 20px; }
+  .grid { display:grid; grid-template-columns: 1fr 1fr; gap:16px; }
+  @media (max-width: 760px) { .grid { grid-template-columns: 1fr; } }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:18px; padding:16px; min-width:0; }
+  .head { display:flex; align-items:center; gap:10px; margin-bottom:12px; }
+  .head h2 { flex:1; }
+  .btn { appearance:none; border:1px solid var(--line); background:var(--card); color:var(--ink); padding:9px 14px; border-radius:12px; font:inherit; font-weight:600; cursor:pointer; white-space:nowrap; }
+  .btn.primary { background:var(--accent); border-color:var(--accent); color:var(--accent-ink); }
+  .btn.small { padding:6px 10px; font-size:13px; border-radius:10px; }
+  .btn:disabled { opacity:.5; cursor:default; }
+  .drop { border:2px dashed var(--line); border-radius:16px; padding:26px 14px; text-align:center; color:var(--muted); transition: border-color .15s, background .15s; }
+  .drop.over { border-color:var(--accent); background:var(--soft); color:var(--ink); }
+  .drop b { display:block; color:var(--ink); font-size:16px; margin-bottom:4px; }
+  .drop .btns { display:flex; gap:10px; justify-content:center; margin-top:14px; flex-wrap:wrap; }
+  .list { margin-top:12px; }
+  .row { display:flex; align-items:center; gap:10px; padding:10px 2px; border-top:1px solid var(--line); }
+  .row:first-child { border-top:0; }
+  .name { flex:1; min-width:0; }
+  .name b { display:block; font-weight:600; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .name small { display:block; color:var(--muted); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-variant-numeric: tabular-nums; }
+  .name small.ok { color:var(--ok); } .name small.bad { color:var(--bad); }
+  .track { height:4px; border-radius:4px; background:var(--soft); margin-top:6px; overflow:hidden; }
+  .fill { height:100%; width:0; background:var(--accent); transition: width .2s; }
+  .x { appearance:none; border:0; background:none; color:var(--muted); font-size:18px; cursor:pointer; padding:4px 8px; border-radius:8px; }
+  .x:hover { background:var(--soft); }
+  .empty { color:var(--muted); padding:22px 6px; text-align:center; }
+  .center { max-width:460px; margin: 10vh auto 0; text-align:center; }
+  .code { font-size:44px; font-weight:800; letter-spacing:.18em; margin:18px 0 6px; font-variant-numeric: tabular-nums; }
+  .note { color:var(--muted); font-size:12px; margin-top:16px; }
+  .banner { background:var(--soft); border:1px solid var(--line); border-radius:12px; padding:10px 14px; margin-bottom:14px; }
+  .spin { width:28px; height:28px; border:3px solid var(--soft); border-top-color:var(--accent); border-radius:50%; margin: 18px auto 0; animation: r 1s linear infinite; }
+  @keyframes r { to { transform: rotate(360deg); } }
+  [hidden] { display:none !important; }
+</style>
+</head>
+<body>
+<main>
+  <div class="brand"><span class="dot" id="dot"></span><span id="brand">Nearbox</span></div>
+
+  <section id="v-wait" class="center" hidden>
+    <h1>Allow this computer on your phone</h1>
+    <p class="sub" id="wait-sub">Your phone is asking whether this browser can connect. Check that it shows the same code, then tap Allow.</p>
+    <div class="code" id="code">····</div>
+    <div class="spin"></div>
+  </section>
+
+  <section id="v-msg" class="center" hidden>
+    <h1 id="msg-title">Connecting…</h1>
+    <p class="sub" id="msg-sub"></p>
+    <button class="btn" id="msg-retry" hidden>Try again</button>
+  </section>
+
+  <section id="v-main" hidden>
+    <h1 id="title">Connected</h1>
+    <p class="sub">Files go straight between this computer and the phone over your local network. Nothing goes through the internet.</p>
+    <div class="banner" id="offline" hidden>The phone can't be reached right now. Keep Nearbox open on it and stay on the same Wi-Fi. Transfers carry on by themselves once it's back.</div>
+    <div class="grid">
+      <div class="card">
+        <div class="head"><h2>Send to the phone</h2></div>
+        <div class="drop" id="drop">
+          <b>Drop files or folders here</b>
+          They're saved on the phone in Download/Nearbox.
+          <div class="btns">
+            <button class="btn primary" id="pick">Choose files</button>
+            <button class="btn" id="pickdir">Choose a folder</button>
+          </div>
+          <input type="file" id="files" multiple hidden>
+          <input type="file" id="dir" webkitdirectory multiple hidden>
+        </div>
+        <div class="list" id="ups"></div>
+      </div>
+      <div class="card">
+        <div class="head"><h2>From the phone</h2><button class="btn small" id="all" hidden>Download all</button></div>
+        <div class="list" id="downs"></div>
+        <div class="empty" id="downs-empty">Nothing yet. On the phone, tap Add files in Nearbox and they show up here.</div>
+      </div>
+    </div>
+    <p class="note">Keep this page and Nearbox on the phone open while files move. Your browser may ask once whether this page can download several files.</p>
+  </section>
+</main>
+<script>
+(() => {
+  const $ = id => document.getElementById(id);
+  const CHUNK = 8 * 1024 * 1024;
+  let state = null, rev = null, phone = 'your phone', files = [], polling = false;
+  const ups = []; let uploading = false;
+
+  function show(view) { for (const v of ['v-wait', 'v-msg', 'v-main']) $(v).hidden = v !== view; }
+  function msg(title, sub, retry) { $('msg-title').textContent = title; $('msg-sub').textContent = sub || ''; $('msg-retry').hidden = !retry; show('v-msg'); }
+  function fmt(n) {
+    if (n < 1024) return n + ' B';
+    const u = ['KB', 'MB', 'GB', 'TB']; let i = -1;
+    do { n /= 1024; i++; } while (n >= 1024 && i < u.length - 1);
+    return (n >= 100 ? n.toFixed(0) : n >= 10 ? n.toFixed(1) : n.toFixed(2)) + ' ' + u[i];
+  }
+  const sleep = ms => new Promise(r => setTimeout(r, ms));
+  async function api(path, opts) {
+    const r = await fetch('/api/' + path, Object.assign({ credentials: 'same-origin', cache: 'no-store' }, opts || {}));
+    let body = null; try { body = await r.json(); } catch (_) {}
+    return { status: r.status, body: body || {} };
+  }
+  const post = (path, obj) => api(path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(obj || {}) });
+
+  function apply(b) {
+    if (b.phone) { phone = b.phone; $('brand').textContent = 'Nearbox · ' + phone; }
+    if (b.rev != null) rev = b.rev;
+    state = b.state;
+    if (state === 'waiting') {
+      $('code').textContent = b.code || '····';
+      $('wait-sub').textContent = phone + ' is asking whether this browser (' + (b.agent || 'this browser') + ') can connect. Check that it shows the same code, then tap Allow.';
+      show('v-wait');
+    } else if (state === 'allowed') {
+      $('title').textContent = 'Connected to ' + phone;
+      document.title = 'Nearbox · ' + phone;
+      if (b.files) renderFiles(b.files);
+      show('v-main');
+    } else if (state === 'blocked') {
+      msg('This browser was turned away', phone + ' said no to this connection. If that was a mistake, close the link on the phone, open it again, and reload this page.');
+    } else if (state === 'busy') {
+      msg('The phone is busy', 'Too many browsers are asking to connect. Try again in a minute.', true);
+    }
+  }
+
+  async function hello() {
+    try {
+      const r = await post('hello');
+      apply(r.body);
+      $('dot').classList.remove('off');
+      if (r.body.state === 'waiting' || r.body.state === 'allowed') poll();
+    } catch (_) {
+      msg("Can't reach the phone", 'Open Nearbox on the phone and check this computer is on the same Wi-Fi, or joined to the phone\'s hotspot.', true);
+      setTimeout(hello, 4000);
+    }
+  }
+
+  async function poll() {
+    if (polling) return; polling = true;
+    let fails = 0;
+    while (state === 'waiting' || state === 'allowed') {
+      try {
+        const r = await api('state' + (rev != null ? '?rev=' + rev : ''));
+        if (r.status === 401) { polling = false; rev = null; return hello(); }
+        fails = 0; $('offline').hidden = true; $('dot').classList.remove('off');
+        apply(r.body);
+      } catch (_) {
+        fails++;
+        if (fails >= 2) { $('offline').hidden = state !== 'allowed'; $('dot').classList.add('off'); }
+        await sleep(Math.min(5000, 800 * fails));
+      }
+    }
+    polling = false;
+  }
+  $('msg-retry').onclick = () => { msg('Connecting…'); hello(); };
+
+  // ---------------- from the phone
+  function renderFiles(list) {
+    const key = JSON.stringify(list);
+    if (key === renderFiles.last) return; renderFiles.last = key;
+    files = list;
+    const box = $('downs'); box.textContent = '';
+    for (const f of list) {
+      const row = document.createElement('div'); row.className = 'row';
+      const nm = document.createElement('div'); nm.className = 'name';
+      const b = document.createElement('b'); b.textContent = f.p.split('/').pop();
+      const s = document.createElement('small'); s.textContent = fmt(f.s) + (f.p.includes('/') ? ' · ' + f.p.slice(0, f.p.lastIndexOf('/')) : '');
+      nm.append(b, s);
+      const btn = document.createElement('button'); btn.className = 'btn small'; btn.textContent = 'Download';
+      btn.onclick = () => download(f);
+      row.append(nm, btn); box.append(row);
+    }
+    $('downs-empty').hidden = list.length > 0;
+    $('all').hidden = list.length < 2;
+  }
+  function download(f) {
+    const a = document.createElement('a');
+    a.href = '/api/f/' + f.i; a.download = f.p.split('/').pop();
+    document.body.append(a); a.click(); a.remove();
+  }
+  $('all').onclick = async () => { $('all').disabled = true; for (const f of files) { download(f); await sleep(700); } $('all').disabled = false; };
+
+  // ---------------- to the phone
+  function addFiles(list) {
+    for (const { file, rel } of list) {
+      const u = { file, rel: rel || file.name, have: 0, state: 'waiting', id: null, xhr: null, speed: 0, el: null };
+      ups.push(u); drawUp(u);
+    }
+    run();
+  }
+  function drawUp(u) {
+    if (!u.el) {
+      const row = document.createElement('div'); row.className = 'row';
+      const nm = document.createElement('div'); nm.className = 'name';
+      const b = document.createElement('b'); b.textContent = u.rel.split('/').pop();
+      const s = document.createElement('small');
+      const t = document.createElement('div'); t.className = 'track';
+      const fl = document.createElement('div'); fl.className = 'fill'; t.append(fl);
+      nm.append(b, s, t);
+      const x = document.createElement('button'); x.className = 'x'; x.title = 'Stop'; x.textContent = '×';
+      x.onclick = () => cancel(u);
+      row.append(nm, x); $('ups').prepend(row);
+      u.el = { row, s, fl, t, x };
+    }
+    const size = u.file.size, pct = size ? Math.floor(100 * u.have / size) : 100;
+    u.el.fl.style.width = pct + '%';
+    u.el.s.className = u.state === 'done' ? 'ok' : u.state === 'failed' ? 'bad' : '';
+    u.el.s.textContent =
+      u.state === 'waiting' ? 'Waiting · ' + fmt(size) :
+      u.state === 'sending' ? pct + '% of ' + fmt(size) + (u.speed > 0 ? ' · ' + fmt(u.speed) + '/s' : '') :
+      u.state === 'retrying' ? 'Reconnecting… ' + pct + '% of ' + fmt(size) :
+      u.state === 'done' ? 'Saved on the phone' + (u.saved ? ' as ' + u.saved : '') :
+      u.state === 'cancelled' ? 'Stopped' :
+      (u.error || 'Failed') + ' · click to try again';
+    u.el.t.hidden = u.state === 'done' || u.state === 'cancelled';
+    u.el.x.hidden = u.state === 'done' || u.state === 'cancelled';
+    u.el.s.style.cursor = u.state === 'failed' ? 'pointer' : '';
+    u.el.s.onclick = u.state === 'failed' ? () => { u.state = 'waiting'; u.error = null; drawUp(u); run(); } : null;
+  }
+  async function cancel(u) {
+    const was = u.state; u.state = 'cancelled';
+    if (u.xhr) u.xhr.abort();
+    drawUp(u);
+    if (u.id && was !== 'done') { try { await post('up/' + u.id + '/cancel'); } catch (_) {} }
+  }
+  function putChunk(u, off, blob) {
+    return new Promise((resolve, reject) => {
+      const x = new XMLHttpRequest(); u.xhr = x;
+      x.open('PUT', '/api/up/' + u.id + '?o=' + off);
+      x.setRequestHeader('content-type', 'application/octet-stream');
+      let t0 = performance.now();
+      x.upload.onprogress = e => {
+        if (u.state !== 'sending') return;
+        const dt = (performance.now() - t0) / 1000;
+        u.have = off + e.loaded;
+        if (dt > 0.3) u.speed = e.loaded / dt;
+        drawUp(u);
+      };
+      x.onload = () => { u.xhr = null; let b = {}; try { b = JSON.parse(x.responseText); } catch (_) {} resolve({ status: x.status, body: b }); };
+      x.onerror = () => { u.xhr = null; reject(new Error('network')); };
+      x.onabort = () => { u.xhr = null; reject(new Error('abort')); };
+      x.send(blob);
+    });
+  }
+  async function sendOne(u) {
+    let tries = 0;
+    while (u.state === 'sending' || u.state === 'retrying') {
+      try {
+        if (state !== 'allowed') throw new Error('network');
+        const st = await post('up', { p: u.rel, s: u.file.size, m: u.file.lastModified || 0 });
+        if (st.status === 507) { u.state = 'failed'; u.error = 'Not enough space on the phone'; return; }
+        if (st.status === 400) { u.state = 'failed'; u.error = "The phone can't save this name"; return; }
+        if (st.status === 403) { u.state = 'failed'; u.error = 'The phone turned this browser away'; return; }
+        if (st.status !== 200) throw new Error('status ' + st.status);
+        u.id = st.body.u; u.have = st.body.have || 0;
+        if (st.body.done) { u.saved = st.body.saved; u.state = 'done'; return; }
+        u.state = 'sending'; drawUp(u);
+        while (u.state === 'sending') {
+          const end = Math.min(u.file.size, u.have + CHUNK);
+          const r = await putChunk(u, u.have, u.file.slice(u.have, end));
+          if (r.status === 200) {
+            u.have = r.body.have; tries = 0;
+            if (r.body.done) { u.saved = r.body.saved; u.state = 'done'; return; }
+          } else if (r.status === 409 && r.body.have != null) {
+            u.have = r.body.have;
+          } else {
+            throw new Error('status ' + r.status);
+          }
+        }
+      } catch (e) {
+        if (u.state === 'cancelled') return;
+        tries++;
+        if (tries > 40) { u.state = 'failed'; u.error = 'Stopped after the connection kept dropping'; return; }
+        u.state = 'retrying'; drawUp(u);
+        await sleep(Math.min(8000, 500 * tries));
+        if (u.state === 'retrying') u.state = 'sending';
+      }
+    }
+  }
+  async function run() {
+    if (uploading) return; uploading = true;
+    try {
+      for (;;) {
+        const u = ups.find(x => x.state === 'waiting');
+        if (!u) break;
+        u.state = 'sending'; drawUp(u);
+        await sendOne(u);
+        drawUp(u);
+      }
+    } finally { uploading = false; }
+  }
+  window.addEventListener('beforeunload', e => { if (ups.some(u => u.state === 'sending' || u.state === 'retrying' || u.state === 'waiting')) { e.preventDefault(); e.returnValue = ''; } });
+
+  $('pick').onclick = () => $('files').click();
+  $('pickdir').onclick = () => $('dir').click();
+  $('files').onchange = e => { addFiles([...e.target.files].map(file => ({ file, rel: file.name }))); e.target.value = ''; };
+  $('dir').onchange = e => { addFiles([...e.target.files].map(file => ({ file, rel: file.webkitRelativePath || file.name }))); e.target.value = ''; };
+
+  async function walk(entry, out) {
+    if (entry.isFile) {
+      await new Promise(res => entry.file(f => { out.push({ file: f, rel: entry.fullPath.replace(/^\//, '') }); res(); }, () => res()));
+    } else if (entry.isDirectory) {
+      const reader = entry.createReader();
+      for (;;) {
+        const batch = await new Promise(res => reader.readEntries(res, () => res([])));
+        if (!batch.length) break;
+        for (const e of batch) await walk(e, out);
+      }
+    }
+  }
+  const drop = $('drop');
+  ['dragenter', 'dragover'].forEach(t => document.addEventListener(t, e => { e.preventDefault(); if (state === 'allowed') drop.classList.add('over'); }));
+  ['dragleave', 'dragend'].forEach(t => document.addEventListener(t, e => { if (!e.relatedTarget) drop.classList.remove('over'); }));
+  document.addEventListener('drop', async e => {
+    e.preventDefault(); drop.classList.remove('over');
+    if (state !== 'allowed') return;
+    const items = [...(e.dataTransfer.items || [])];
+    const entries = items.map(i => i.webkitGetAsEntry && i.webkitGetAsEntry()).filter(Boolean);
+    if (entries.length) { const out = []; for (const en of entries) await walk(en, out); addFiles(out); }
+    else addFiles([...e.dataTransfer.files].map(file => ({ file, rel: file.name })));
+  });
+
+  msg('Connecting…');
+  hello();
+})();
+</script>
+</body>
+</html>

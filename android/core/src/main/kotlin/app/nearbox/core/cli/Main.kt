@@ -132,8 +132,40 @@ fun main(args: Array<String>) {
             if (stopHere || !s.isEnded) s.stop()
             Thread.sleep(800)
         }
+        "link" -> {
+            // Runs the phone's browser link (tools/link): files after the options are offered to the
+            // browser, uploads go to --dir. --allow lets every browser in without asking.
+            val dir = File(arg("--dir") ?: error("--dir"))
+            val allowAll = flag("--allow")
+            val paths = ArrayList<File>()
+            var i = 1
+            while (i < args.size) {
+                if (args[i].startsWith("--")) { if (args[i] != "--allow") i++ } else paths.add(File(args[i]))
+                i++
+            }
+            lateinit var server: app.nearbox.core.LinkServer
+            server = app.nearbox.core.LinkServer(arg("--name") ?: "nearbox-jvm", FileReceiveStore(dir), object : app.nearbox.core.LinkServer.Listener {
+                override fun onVisitor(v: app.nearbox.core.LinkServer.Visitor) {
+                    out(mapOf("event" to "visitor", "agent" to v.agent, "ip" to v.ip, "code" to v.code))
+                    if (allowAll) server.allow(v.id)
+                }
+                override fun onReceived(v: app.nearbox.core.LinkServer.Visitor, path: String, savedAs: String, size: Long) =
+                    out(mapOf("event" to "received", "path" to path, "saved_as" to savedAs, "size" to size))
+            })
+            server.share(collectFiles(paths).first)
+            val port = server.start(arg("--port")?.toInt() ?: 53874)
+            out(mapOf("event" to "listening", "port" to port.toLong(), "url" to server.url("127.0.0.1")))
+            // "allow" or "block" on stdin answers the browsers waiting, like tapping on the phone.
+            generateSequence(::readLine).forEach { line ->
+                when (line.trim()) {
+                    "allow" -> server.waiting().forEach { server.allow(it.id) }
+                    "block" -> server.waiting().forEach { server.block(it.id) }
+                }
+            }
+            Thread.sleep(Long.MAX_VALUE)
+        }
         else -> {
-            System.err.println("usage: nearbox-jvm id|receive|send|mirror-send ...")
+            System.err.println("usage: nearbox-jvm id|receive|send|mirror-send|link ...")
             exitProcess(2)
         }
     }

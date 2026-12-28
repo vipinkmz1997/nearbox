@@ -138,6 +138,36 @@ for _ in $(seq 1 30); do kill -0 $RECEIVER 2>/dev/null || break; sleep 1; done
 kill -0 $RECEIVER 2>/dev/null && fail "PC never received the text: $(cat "$W/recv2.log")"
 grep -q 'note from the phone' "$W/recv2.log" || fail "text didn't arrive: $(cat "$W/recv2.log")"
 echo "   ok: text shared from another app reached the PC"
+log "browser link: a computer with no app sends a file through its browser"
+tap_text "Link" || fail "no Link button"
+sleep 3
+shot "link-sheet"
+adb forward tcp:54010 tcp:53874
+L="http://127.0.0.1:54010"
+curl -sf --noproxy 127.0.0.1 "$L/" | grep -q "Allow this computer" || fail "the link page didn't load from the phone"
+curl -sf --noproxy 127.0.0.1 -c "$W/jar" -X POST -H "content-type: application/json" -d '{}' "$L/api/hello" > "$W/hello.json" || fail "hello failed"
+grep -q '"waiting"' "$W/hello.json" || fail "the browser wasn't asked to wait: $(cat "$W/hello.json")"
+sleep 2
+shot "link-ask"
+tap_text "Allow" || fail "the phone didn't ask whether to allow the computer"
+sleep 1
+curl -sf --noproxy 127.0.0.1 -b "$W/jar" "$L/api/state" | grep -q '"allowed"' || fail "the computer wasn't allowed"
+head -c 12000000 /dev/urandom > "$W/from-pc.bin"
+SIZE=$(stat -c %s "$W/from-pc.bin")
+curl -sf --noproxy 127.0.0.1 -b "$W/jar" -X POST -H "content-type: application/json" -d "{\"p\":\"from-pc.bin\",\"s\":$SIZE,\"m\":0}" "$L/api/up" > "$W/up.json" || fail "upload start failed"
+U=$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1]))["u"])' "$W/up.json")
+head -c 5000000 "$W/from-pc.bin" > "$W/part1"; tail -c +5000001 "$W/from-pc.bin" > "$W/part2"
+curl -sf --noproxy 127.0.0.1 -b "$W/jar" -X PUT --data-binary @"$W/part1" "$L/api/up/$U?o=0" > /dev/null || fail "first piece failed"
+curl -sf --noproxy 127.0.0.1 -b "$W/jar" -X PUT --data-binary @"$W/part2" "$L/api/up/$U?o=5000000" > "$W/up2.json" || fail "second piece failed"
+grep -q '"done":true' "$W/up2.json" || fail "upload not finished: $(cat "$W/up2.json")"
+want=$(sha256sum "$W/from-pc.bin" | cut -d' ' -f1)
+got=$(adb shell sha256sum /sdcard/Download/Nearbox/from-pc.bin | cut -d' ' -f1)
+[ "$want" = "$got" ] || fail "the browser's file differs on the phone ($got vs $want)"
+sleep 1
+shot "link-received"
+echo "   ok: the phone asked, the browser was allowed, and its 12 MB file is in Download/Nearbox, byte-identical"
+adb shell input keyevent KEYCODE_BACK; sleep 1
+
 log "phone -> PC: show the phone's screen on the PC"
 "$CLI" receive --dir "$W/pc-inbox" --port 54001 --once --watch --stop-mirror-after 10 --identity "$W/pc-id" --name "CI-PC" > "$W/mirror.log" 2>&1 &
 RECEIVER=$!

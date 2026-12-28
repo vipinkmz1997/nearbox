@@ -127,9 +127,28 @@ object Notifications {
         runCatching { NotificationManagerCompat.from(ctx).notify(2, notif) }
     }
 
+    /** A browser opened the link while Nearbox is in the background. */
+    fun showLinkAsk(ctx: Context, agent: String, code: String) {
+        if (!canPost(ctx)) return
+        val n = NotificationCompat.Builder(ctx, CH_OFFER)
+            .setSmallIcon(R.drawable.ic_stat_nearbox)
+            .setContentTitle("A computer wants to connect")
+            .setContentText("$agent · code $code. Open Nearbox to allow it or turn it away.")
+            .setCategory(NotificationCompat.CATEGORY_CALL)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setContentIntent(openApp(ctx))
+            .setAutoCancel(true)
+            .build()
+        runCatching { NotificationManagerCompat.from(ctx).notify(ID_LINK_ASK, n) }
+    }
+
+    fun cancelLinkAsk(ctx: Context) { runCatching { NotificationManagerCompat.from(ctx).cancel(ID_LINK_ASK) } }
+    private const val ID_LINK_ASK = 300
+
     fun service(ctx: Context, e: Engine): Notification {
         val t = e.transfers.value.values.firstOrNull { it.kind != "chat" }
         val room = e.room.value
+        val link = e.link.value
         val b = NotificationCompat.Builder(ctx, CH_TRANSFER)
             .setSmallIcon(R.drawable.ic_stat_nearbox)
             .setOngoing(true)
@@ -140,6 +159,10 @@ object Notifications {
             b.setContentTitle((if (t.send) "Sending to " else "Receiving from ") + t.peerName)
                 .setContentText(listOf(Format.bytes(t.bytesDone) + " of " + Format.bytes(t.bytesTotal), Format.speed(t.speedBps)).filter { it.isNotEmpty() }.joinToString(" · "))
                 .setProgress(100, pct, t.status != "transferring")
+        } else if (link != null) {
+            val on = link.visitors.count { it.state == "allowed" && it.connected }
+            b.setContentTitle("Link open for a computer")
+                .setContentText((if (on == 0) "No computer connected" else "$on computer${if (on == 1) "" else "s"} connected") + " · ${link.receivedFiles.get()} received · ${link.downloads.get()} downloaded")
         } else if (room != null) {
             b.setContentTitle("Room open: ${room.name}").setContentText("${room.visitorCount} opened it · ${room.downloads.get()} downloads · ${room.active.get()} downloading now")
         } else if (e.appOpen) {

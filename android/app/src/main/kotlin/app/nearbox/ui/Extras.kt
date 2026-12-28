@@ -292,7 +292,7 @@ private fun Stat(v: String, label: String) {
 }
 
 @Composable
-private fun QrTile(text: String, label: String) {
+internal fun QrTile(text: String, label: String) {
     val bmp = remember(text) { Direct.qrBitmap(text, 520).asImageBitmap() }
     Column(horizontalAlignment = Alignment.CenterHorizontally) {
         Image(bmp, label, Modifier.size(150.dp).clip(RoundedCornerShape(12.dp)))

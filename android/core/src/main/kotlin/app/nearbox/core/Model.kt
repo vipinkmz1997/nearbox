@@ -18,6 +18,8 @@ object Protocol {
     const val MAX_CHAT = 16 shl 10
     /** Port of a room's web page (any free port when it is taken). */
     const val ROOM_PORT = 53872
+    /** Port of the browser link on the phone (any free port when it is taken). */
+    const val LINK_PORT = 53874
 }
 
 enum class DevType(val wire: String) {

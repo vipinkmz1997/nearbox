@@ -1,7 +1,8 @@
 name: build
 on:
   push:
-    branches: [main]
+    # Feature branches build too; their test builds go to the branch's own test-builds/ folder.
+    branches: [main, "feature/**"]
     tags: ["v*"]
     # The website has its own workflow (pages.yml); editing it doesn't need an app rebuild.
     paths-ignore: ["site/**", ".github/workflows/pages.yml"]
@@ -155,7 +156,10 @@ jobs:
           echo "NEARBOX_KEYSTORE=$RUNNER_TEMP/nearbox.jks" >> "$GITHUB_ENV"
           echo "NEARBOX_KEYSTORE_PASSWORD=$PW" >> "$GITHUB_ENV"
           echo "NEARBOX_VERSION_CODE=$GITHUB_RUN_NUMBER" >> "$GITHUB_ENV"
-          echo "NEARBOX_VERSION_NAME=$(jq -r .version windows/src-tauri/tauri.conf.json)" >> "$GITHUB_ENV"
+          VN=$(jq -r .version windows/src-tauri/tauri.conf.json)
+          # A feature branch's test build says so in its version (Settings shows it).
+          case "$GITHUB_REF" in refs/heads/feature/*) VN="$VN-${GITHUB_REF#refs/heads/feature/}" ;; esac
+          echo "NEARBOX_VERSION_NAME=$VN" >> "$GITHUB_ENV"
           # A key made on Windows may carry another alias than "nearbox": use the one it has.
           ALIAS=$(keytool -list -keystore "$RUNNER_TEMP/nearbox.jks" -storepass "$PW" 2>/dev/null | grep -iE "PrivateKeyEntry" | head -1 | cut -d, -f1)
           if [ -n "$ALIAS" ]; then echo "NEARBOX_KEY_ALIAS=$ALIAS" >> "$GITHUB_ENV"; else echo "::error::Can't read the signing key: check NEARBOX_KEYSTORE_PASSWORD"; fi
@@ -218,7 +222,8 @@ jobs:
           print('::notice title=android e2e::' + t[-3800:].replace('%','%25').replace('\r','').replace('\n','%0A'))
           PY
       - name: Publish screenshots to the android-preview branch
-        if: always() && github.event_name == 'push'
+        # Only main's screenshots; a feature branch must not replace them.
+        if: always() && github.event_name == 'push' && github.ref == 'refs/heads/main'
         run: |
           [ -d /tmp/ashots ] || exit 0
           cd /tmp/ashots
@@ -226,6 +231,82 @@ jobs:
           git config user.name "vipinkmz1997" && git config user.email "369550488+vipinkmz1997@users.noreply.github.com"
           git add . && git commit -qm "Android screenshots for ${GITHUB_SHA::7}" || exit 0
           git push -qf "https://x-access-token:${{ github.token }}@github.com/${GITHUB_REPOSITORY}.git" android-preview
+
+  link-check:
+    name: Browser link page (Chromium vs the phone's link server)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Send and get files with the page in Chromium
+        run: |
+          set -o pipefail
+          (cd android/core && ../gradlew -q --no-daemon --console=plain installDist) 2>&1 | tee /tmp/log.txt
+          npm init -y > /dev/null && npm install playwright@1 > /dev/null 2>&1 && npx playwright install --with-deps chromium > /dev/null 2>&1
+          node tools/link/check.mjs android/core/build/install/nearbox-jvm/bin/nearbox-jvm /tmp/link-screens 2>&1 | tee -a /tmp/log.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: link-screens
+          path: /tmp/link-screens/*
+          if-no-files-found: ignore
+      - name: Report failure
+        if: failure()
+        run: python3 tools/ci/annotate.py /tmp/log.txt
+
+  publish-test-builds:
+    name: Put test builds on the feature branch
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/heads/feature/')
+    needs: [engine-tests, windows, android, link-check]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref_name }}
+      - uses: actions/download-artifact@v4
+        with:
+          path: /tmp/dist
+      - name: Commit the APK to test-builds/ on this branch
+        run: |
+          git fetch -q --depth=50 origin "$GITHUB_REF_NAME"
+          if [ "$(git rev-parse "origin/$GITHUB_REF_NAME")" != "$GITHUB_SHA" ]; then
+            echo "A newer commit is on this branch; its build will publish."; exit 0
+          fi
+          VERSION="$(jq -r .version windows/src-tauri/tauri.conf.json)-${GITHUB_REF_NAME#feature/}"
+          APK="Nearbox-${VERSION}.apk"
+          git rm -q -r --ignore-unmatch test-builds
+          mkdir -p test-builds/screens
+          cp /tmp/dist/nearbox-android/Nearbox.apk "test-builds/$APK"
+          cp /tmp/dist/link-screens/*.png test-builds/screens/ 2>/dev/null || true
+          APK_SHA=$(sha256sum "test-builds/$APK" | cut -d' ' -f1)
+          APK_MB=$(du -m "test-builds/$APK" | cut -f1)
+          cat > test-builds/README.md <<MD
+          # Test builds of branch ${GITHUB_REF_NAME}
+
+          Version ${VERSION}, from commit ${GITHUB_SHA::7}. Built on $(date -u '+%Y-%m-%d at %H:%M') UTC, after all tests passed.
+          These are for trying the feature; the main downloads are unchanged. The Windows app has no
+          changes on this branch: the computer only needs a web browser.
+
+          | File | For | Size | SHA-256 |
+          |---|---|---|---|
+          | [${APK}](${APK}) | Android 10 and newer | ${APK_MB} MB | \`${APK_SHA}\` |
+
+          Pictures of the computer's page from the automatic test are in [screens](screens/).
+          MD
+          sed -i 's/^          //' test-builds/README.md
+          git config user.name "vipinkmz1997" && git config user.email "369550488+vipinkmz1997@users.noreply.github.com"
+          git add -A test-builds
+          git diff --cached --quiet && exit 0
+          git commit -qm "Update test builds [skip ci]"
+          git push -q origin "HEAD:$GITHUB_REF_NAME"
 
   publish-downloads:
     name: Update the downloads folder

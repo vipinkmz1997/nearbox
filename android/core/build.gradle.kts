@@ -22,10 +22,11 @@ dependencies {
 }
 
 // The room page is shared with the Windows app: protocol/room/index.html.
+// The browser link page (protocol/link/index.html) is served by the phone only.
 val roomPage = tasks.register<Copy>("roomPage") {
-    from(rootDir.resolve("../../protocol/room/index.html"))
+    from(rootDir.resolve("../../protocol/room/index.html")) { rename { "room.html" } }
+    from(rootDir.resolve("../../protocol/link/index.html")) { rename { "link.html" } }
     into(layout.buildDirectory.dir("generated/room/app/nearbox/core"))
-    rename { "room.html" }
 }
 sourceSets.main { resources.srcDir(layout.buildDirectory.dir("generated/room")) }
 tasks.processResources { dependsOn(roomPage) }
