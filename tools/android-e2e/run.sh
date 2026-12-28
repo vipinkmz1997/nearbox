@@ -144,7 +144,14 @@ sleep 3
 shot "link-sheet"
 adb forward tcp:54010 tcp:53874
 L="http://127.0.0.1:54010"
-curl -sf --noproxy 127.0.0.1 "$L/" | grep -q "Allow this computer" || fail "the link page didn't load from the phone"
+ok=0
+for _ in $(seq 1 15); do curl -sf --noproxy 127.0.0.1 "$L/" | grep -q "Allow this computer" && { ok=1; break; }; sleep 1; done
+if [ $ok = 0 ]; then
+  curl -sv --noproxy 127.0.0.1 "$L/" 2>&1 | head -20 || true
+  adb shell "netstat -ltn 2>/dev/null || ss -ltn" | head -30 || true
+  adb logcat -d -t 400 | tail -60 || true
+  fail "the link page didn't load from the phone"
+fi
 curl -sf --noproxy 127.0.0.1 -c "$W/jar" -X POST -H "content-type: application/json" -d '{}' "$L/api/hello" > "$W/hello.json" || fail "hello failed"
 grep -q '"waiting"' "$W/hello.json" || fail "the browser wasn't asked to wait: $(cat "$W/hello.json")"
 sleep 2

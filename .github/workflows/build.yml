@@ -221,6 +221,12 @@ jobs:
           t = open('/tmp/e2e.log', errors='replace').read() if __import__('os').path.exists('/tmp/e2e.log') else 'no log'
           print('::notice title=android e2e::' + t[-3800:].replace('%','%25').replace('\r','').replace('\n','%0A'))
           PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: android-screens
+          path: /tmp/ashots/*
+          if-no-files-found: ignore
       - name: Publish screenshots to the android-preview branch
         # Only main's screenshots; a feature branch must not replace them.
         if: always() && github.event_name == 'push' && github.ref == 'refs/heads/main'
