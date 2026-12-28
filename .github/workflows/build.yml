@@ -270,7 +270,7 @@ jobs:
   publish-test-builds:
     name: Put test builds on the feature branch
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/heads/feature/')
-    needs: [engine-tests, windows, android, link-check]
+    needs: [engine-tests, windows, android, android-e2e, link-check]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
