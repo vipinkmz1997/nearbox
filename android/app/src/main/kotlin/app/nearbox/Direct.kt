@@ -174,6 +174,17 @@ object Direct {
         }
     }
 
+    /** True if a connection to [host]:[port] opens within [timeoutMs]. Call off the main thread. */
+    fun reachable(host: String, port: Int, timeoutMs: Int = 3000): Boolean = runCatching {
+        java.net.Socket().use { it.connect(java.net.InetSocketAddress(host, port), timeoutMs) }
+        true
+    }.getOrDefault(false)
+
+    /** What to do when a scanned code points at a device this phone can't reach. */
+    fun unreachableAdvice(who: String, host: String): String =
+        "Can't reach $who at $host. The two devices are probably on different networks. " +
+            "Put both on the same Wi-Fi, or on $who tap Connect directly, then Start a hotspot here, and scan that code instead."
+
     fun qrBitmap(text: String, size: Int = 640): Bitmap {
         val m = QRCodeWriter().encode(text, BarcodeFormat.QR_CODE, size, size, mapOf(EncodeHintType.MARGIN to 1))
         val px = IntArray(size * size)

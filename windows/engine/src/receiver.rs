@@ -91,6 +91,11 @@ pub async fn start(identity: Arc<Identity>, local: Shared<LocalInfo>, tx: EventT
                 tokio::time::sleep(Duration::from_millis(50)).await;
                 continue;
             };
+            // Only devices on a local network; a public address never gets in.
+            if !crate::net::is_local(addr.ip()) {
+                drop(tcp);
+                continue;
+            }
             let Ok(permit) = limit.clone().try_acquire_owned() else {
                 drop(tcp); // too many connections at once
                 continue;

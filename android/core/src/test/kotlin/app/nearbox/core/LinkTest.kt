@@ -18,8 +18,10 @@ class LinkTest {
     }
 
     private fun http(port: Int, method: String, path: String, body: ByteArray = ByteArray(0), cookie: String? = null,
-                     host: String = "127.0.0.1:$port", origin: String? = null, extra: String = ""): Resp {
-        Socket("127.0.0.1", port).use { s ->
+                     host: String = "127.0.0.1:$port", origin: String? = null, extra: String = "", from: String = "127.0.0.1"): Resp {
+        Socket().use { s ->
+            s.bind(java.net.InetSocketAddress(from, 0))
+            s.connect(java.net.InetSocketAddress("127.0.0.1", port))
             val h = StringBuilder("$method $path HTTP/1.1\r\nHost: $host\r\n")
             if (cookie != null) h.append("Cookie: nbl=$cookie\r\n")
             if (origin != null) h.append("Origin: $origin\r\n")
@@ -138,6 +140,14 @@ class LinkTest {
             assertEquals(true, empty.json["done"])
             assertEquals(0L, File(inbox, "empty.txt").length())
 
+            // The allowed session is no use from another address (a copied cookie).
+            assertEquals(401, http(port, "GET", "/api/state", cookie = sid, from = "127.0.0.2").status)
+            // One address can't keep the phone asking: at most two waiting at once.
+            assertEquals(200, http(port, "POST", "/api/hello", "{}".toByteArray(), from = "127.0.0.3").status)
+            assertEquals(200, http(port, "POST", "/api/hello", "{}".toByteArray(), from = "127.0.0.3").status)
+            assertEquals(429, http(port, "POST", "/api/hello", "{}".toByteArray(), from = "127.0.0.3").status)
+            asked.poll(2, TimeUnit.SECONDS); asked.poll(2, TimeUnit.SECONDS)
+
             // A second browser has to ask too; blocking it shuts out its address.
             val other = http(port, "POST", "/api/hello", "{}".toByteArray())
             val sid2 = other.cookie()!!
@@ -161,5 +171,8 @@ class LinkTest {
         assertTrue(LinkServer.hostOk("192.168.1.7:53874"))
         assertTrue(LinkServer.hostOk("[fe80::1]:53874"))
         assertTrue(!LinkServer.hostOk("nearbox.example:53874"))
+        for (a in listOf("192.168.1.7", "10.0.2.2", "172.20.1.1", "127.0.0.1", "169.254.3.4", "fe80::1", "fd12::3", "::1"))
+            assertTrue(Net.isLocal(java.net.InetAddress.getByName(a)), a)
+        for (a in listOf("8.8.8.8", "2001:4860::8888")) assertTrue(!Net.isLocal(java.net.InetAddress.getByName(a)), a)
     }
 }

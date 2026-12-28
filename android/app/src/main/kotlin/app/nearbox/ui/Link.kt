@@ -116,11 +116,22 @@ internal fun LinkSheet(activity: MainActivity, engine: Engine, onAddFiles: () ->
                 QrTile(url, "Or scan the address")
             }
             Spacer(Modifier.height(8.dp))
-            Text("The computer needs the same Wi-Fi as this phone. You allow each computer here before it can see or send anything.",
-                style = MaterialTheme.typography.bodySmall, color = ex.muted)
-            if (h == null) TextButton(enabled = !starting, onClick = {
-                perms.launch(if (Build.VERSION.SDK_INT >= 33) arrayOf(Manifest.permission.NEARBY_WIFI_DEVICES) else arrayOf(Manifest.permission.ACCESS_FINE_LOCATION))
-            }) { Text(if (starting) "Starting the hotspot…" else "No shared Wi-Fi? Use this phone's hotspot") }
+            Text("You allow each computer here before it can see or send anything.", style = MaterialTheme.typography.bodySmall, color = ex.muted)
+        }
+        if (h == null) {
+            // The address only opens on the same network as this phone: the hotspot is the way round that.
+            Spacer(Modifier.height(12.dp))
+            Card { Column {
+                Text("Page won't open?", style = MaterialTheme.typography.titleSmall)
+                Text("The other device has to be on the same Wi-Fi as this phone. If it's on another network, or there's no Wi-Fi, use this phone's hotspot: it joins that, then opens the address.",
+                    style = MaterialTheme.typography.bodySmall, color = ex.muted, modifier = Modifier.padding(vertical = 6.dp))
+                OutlinedButton(enabled = !starting, onClick = {
+                    perms.launch(if (Build.VERSION.SDK_INT >= 33) arrayOf(Manifest.permission.NEARBY_WIFI_DEVICES) else arrayOf(Manifest.permission.ACCESS_FINE_LOCATION))
+                }) { Text(if (starting) "Starting the hotspot…" else "Use this phone's hotspot") }
+            } }
+        } else {
+            Text("A phone that joins the hotspot may need its mobile data off for a moment to open the page.",
+                style = MaterialTheme.typography.bodySmall, color = ex.muted, modifier = Modifier.padding(top = 6.dp))
         }
 
         // Read the server's state again on every tick.

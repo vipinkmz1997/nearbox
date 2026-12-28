@@ -66,6 +66,7 @@ class RoomServer(val name: String, files: List<SendSource>) {
     private fun acceptLoop(s: ServerSocket) {
         while (running) {
             val c = try { s.accept() } catch (_: Exception) { if (!running) return else continue }
+            if (!Net.isLocal(c.inetAddress)) { closeQuietly(c); continue }
             if (!limit.tryAcquire()) { closeQuietly(c); continue }
             try {
                 pool.execute { try { handle(c) } catch (_: Throwable) {} finally { closeQuietly(c); limit.release() } }

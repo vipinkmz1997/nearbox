@@ -361,8 +361,18 @@ fun NearboxScreen(activity: MainActivity, engine: Engine) {
 
 /** Opens a pairing link or address: joins the PC's network if the link has one, then adds the PC. */
 private fun handleLink(activity: MainActivity, engine: Engine, text: String, msg: (String) -> Unit) {
-    // A room's code opens its page in the browser.
-    if (text.trim().startsWith("http://", ignoreCase = true)) { openWeb(activity, text.trim()); return }
+    // A room's or a link's code opens its page in the browser, if this phone can reach it.
+    if (text.trim().startsWith("http://", ignoreCase = true)) {
+        val url = text.trim()
+        val u = runCatching { android.net.Uri.parse(url) }.getOrNull()
+        val host = u?.host ?: ""
+        val port = u?.port?.takeIf { it > 0 } ?: 80
+        Thread {
+            if (host.isEmpty() || Direct.reachable(host, port)) activity.runOnUiThread { openWeb(activity, url) }
+            else msg(Direct.unreachableAdvice("the other phone", host))
+        }.start()
+        return
+    }
     val link = Direct.parse(text) ?: run { msg("That isn't a Nearbox code."); return }
     if (link.ssid != null && link.password != null) {
         msg("Joining ${link.ssid}… Android will ask you to allow it.")
@@ -376,7 +386,12 @@ private fun handleLink(activity: MainActivity, engine: Engine, text: String, msg
         }
     } else {
         engine.addManual(link)
-        msg("Added ${link.name ?: link.host}.")
+        val who = link.name ?: link.host
+        msg("Added $who.")
+        // A code from a device on another network adds a device that can't be reached: say so now.
+        if (link.port > 0) Thread {
+            if (!Direct.reachable(link.host, link.port)) msg(Direct.unreachableAdvice(who, link.host))
+        }.start()
     }
 }
 
@@ -946,6 +961,8 @@ private fun ConnectSheet(
                     Column {
                         Text("Scan with Nearbox on the other phone", style = MaterialTheme.typography.titleMedium)
                         Text(ip ?: "No network yet", style = MaterialTheme.typography.bodySmall, color = LocalExtra.current.muted, fontFamily = FontFamily.Monospace)
+                        Text("Works only when both phones are on the same Wi-Fi. On different networks, use Start a hotspot here instead.",
+                            style = MaterialTheme.typography.bodySmall, color = Warn)
                         TextButton(onClick = { showMine = false }) { Text("Hide") }
                     }
                 }

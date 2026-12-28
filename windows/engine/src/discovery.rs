@@ -194,6 +194,9 @@ pub fn start(
                 }
                 r = sock.recv_from(&mut buf) => {
                     let Ok((n, from)) = r else { continue };
+                    if !crate::net::is_local(from.ip()) {
+                        continue;
+                    }
                     let Ok(a) = serde_json::from_slice::<Announce>(&buf[..n]) else { continue };
                     if a.nb != 1 || a.t != "announce" || a.id == my_id2 || a.id.len() != 64 {
                         continue;

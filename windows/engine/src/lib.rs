@@ -12,6 +12,7 @@ pub mod identity;
 pub mod items;
 pub mod messages;
 pub mod mirror;
+pub mod net;
 pub mod paths;
 pub mod progress;
 pub mod receiver;

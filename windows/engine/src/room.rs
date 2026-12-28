@@ -121,6 +121,9 @@ pub async fn start(name: String, mut files: Vec<RoomFile>, port: u16) -> std::io
                 tokio::time::sleep(Duration::from_millis(50)).await;
                 continue;
             };
+            if !crate::net::is_local(addr.ip()) {
+                continue;
+            }
             let Ok(permit) = limit.clone().try_acquire_owned() else { continue };
             let data = data.clone();
             let sd = sd.clone();

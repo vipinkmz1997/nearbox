@@ -55,6 +55,8 @@ class Receiver(
     private fun acceptLoop(s: SSLServerSocket) {
         while (!s.isClosed) {
             val sock = try { s.accept() as SSLSocket } catch (e: Exception) { if (s.isClosed) return else continue }
+            // Only devices on a local network; a public address (mobile data, public IPv6) never gets in.
+            if (!Net.isLocal(sock.inetAddress)) { closeQuietly(sock); continue }
             if (!limit.tryAcquire()) { closeQuietly(sock); continue }
             pool.execute {
                 try { handle(sock) } catch (_: Throwable) {} finally { closeQuietly(sock); limit.release() }

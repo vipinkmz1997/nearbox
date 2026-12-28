@@ -108,6 +108,7 @@ class Discovery(
             val p = DatagramPacket(buf, buf.size)
             try { s.receive(p) } catch (e: Exception) { if (!running) return else continue }
             val from = p.address as? Inet4Address ?: continue
+            if (!Net.isLocal(from)) continue
             val m = runCatching { Json.parseObject(String(p.data, p.offset, p.length, Charsets.UTF_8)) }.getOrNull() ?: continue
             if (m.long("nb") != 1L || m.str("t") != "announce") continue
             val id = m.str("id") ?: continue

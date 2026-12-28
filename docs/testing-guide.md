@@ -96,6 +96,7 @@ About 15 minutes. You need: a Windows 10 (21H2+) or 11 PC, an Android 10+ phone,
 | 42 | Open the address in a second browser, and tap **Turn away** on the phone. | That browser shows **This browser was turned away**. The first one keeps working. |
 | 43 | Turn off the phone's Wi-Fi. In **Link**, tap **No shared Wi-Fi? Use this phone's hotspot**. Join that Wi-Fi on the computer with the password shown, then open the address. | Same as 37 to 40, with no router. |
 | 44 | Tap **Close the link** (or close Nearbox). | The page says the phone can't be reached. |
+| 45 | Phone A on one Wi-Fi, phone B on another (or on mobile data). On A: **Connect directly → Show this phone's code**; on B: **Scan a code**. | B says it can't reach A and suggests **Start a hotspot here**. Doing that on A and scanning the hotspot code on B works. |
 
 ## 7. Connect directly (no shared Wi-Fi)
 

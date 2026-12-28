@@ -22,7 +22,10 @@ import java.util.concurrent.atomic.AtomicLong
  * - Every browser must be allowed on the phone first (the phone shows the browser, its address
  *   and a 4-digit code that the page shows too). Until then it can only ask.
  * - An allowed browser is remembered by a random session cookie (HttpOnly, SameSite=Strict)
- *   for as long as this server runs.
+ *   for as long as this server runs, and only from the address it was allowed at, so a copied
+ *   cookie is no use from another device.
+ * - Limits per address (connections, requests to connect, browsers waiting) keep one device on
+ *   the Wi-Fi from filling the phone with requests or questions.
  * - Requests must name the phone by its IP address (stops DNS rebinding) and writes must come
  *   from the page itself (Origin check).
  * - The computer downloads only the files the phone added, by number, with resume (Range).
@@ -97,6 +100,11 @@ class LinkServer(
     private var server: ServerSocket? = null
     private val pool = Executors.newCachedThreadPool { r -> Thread(r, "nearbox-link").apply { isDaemon = true } }
     private val limit = Semaphore(64)
+    private val perIp = ConcurrentHashMap<String, AtomicInteger>()
+    private val hellos = ConcurrentHashMap<String, ArrayDeque<Long>>()
+    /** Last time an allowed browser used the link, or a file moved (ms). */
+    @Volatile var lastActive = System.currentTimeMillis()
+        private set
     private val revLock = Object()
     @Volatile private var rev = 0L
 
@@ -171,10 +179,20 @@ class LinkServer(
     private fun acceptLoop(s: ServerSocket) {
         while (running) {
             val c = try { s.accept() } catch (_: Exception) { if (!running) return else continue }
-            if (!limit.tryAcquire()) { runCatching { c.close() }; continue }
+            // Only devices on a local network: a phone on mobile data or with a public IPv6
+            // address must not show its page to the internet.
+            if (!Net.isLocal(c.inetAddress)) { runCatching { c.close() }; continue }
+            val ip = c.inetAddress?.hostAddress ?: ""
+            val mine = perIp.computeIfAbsent(ip) { AtomicInteger() }
+            if (blockedIps.contains(ip) && visitorMap.values.none { it.ip == ip && it.state == "allowed" }) {
+                // Turned away: answer quickly and cheaply.
+                if (mine.get() >= 2 || !limit.tryAcquire()) { runCatching { c.close() }; continue }
+            } else if (mine.get() >= MAX_PER_IP || !limit.tryAcquire()) { runCatching { c.close() }; continue }
+            mine.incrementAndGet()
+            fun done() { runCatching { c.close() }; limit.release(); mine.decrementAndGet() }
             try {
-                pool.execute { try { handle(c) } catch (_: Throwable) {} finally { runCatching { c.close() }; limit.release() } }
-            } catch (_: Exception) { runCatching { c.close() }; limit.release() }
+                pool.execute { try { handle(c) } catch (_: Throwable) {} finally { done() } }
+            } catch (_: Exception) { done() }
         }
     }
 
@@ -260,10 +278,23 @@ class LinkServer(
         }
     }
 
-    private fun visitorOf(req: Req): Visitor? {
+    private fun visitorOf(req: Req, ip: String): Visitor? {
         val sid = req.cookie(COOKIE) ?: return null
         if (sid.length != 32) return null
-        return visitorMap[sid]?.takeIf { Crypto.eqHex(it.id, sid) }
+        // A session only works from the address that asked for it.
+        return visitorMap[sid]?.takeIf { Crypto.eqHex(it.id, sid) && it.ip == ip }
+    }
+
+    /** At most [HELLOS_PER_MINUTE] new requests to connect per address each minute. */
+    private fun helloAllowed(ip: String): Boolean {
+        val now = System.currentTimeMillis()
+        val q = hellos.computeIfAbsent(ip) { ArrayDeque() }
+        synchronized(q) {
+            while (q.isNotEmpty() && now - q.first() > 60_000) q.removeFirst()
+            if (q.size >= HELLOS_PER_MINUTE) return false
+            q.addLast(now)
+            return true
+        }
     }
 
     private fun stateMap(v: Visitor): Map<String, Any?> {
@@ -278,15 +309,17 @@ class LinkServer(
     }
 
     private fun api(req: Req, route: String, ip: String, input: InputStream, out: OutputStream, headOnly: Boolean) {
-        val v = visitorOf(req)
+        val v = visitorOf(req, ip)
         v?.lastSeen = System.currentTimeMillis()
+        if (v?.state == "allowed") lastActive = System.currentTimeMillis()
         if (route == "hello") {
             if (req.method != "POST") return respond(out, "405 Method Not Allowed", "text/plain", ByteArray(0))
             readBody(input, req, 4096)
             if (v != null) return json(out, "200 OK", stateMap(v))
             if (ip in blockedIps) return json(out, "403 Forbidden", mapOf("state" to "blocked", "phone" to name))
             expire()
-            if (visitorMap.values.count { it.state == "waiting" } >= 8 || visitorMap.size >= 200) {
+            if (!helloAllowed(ip) || visitorMap.values.count { it.state == "waiting" && it.ip == ip } >= 2 ||
+                visitorMap.values.count { it.state == "waiting" } >= 8 || visitorMap.size >= 200) {
                 return json(out, "429 Too Many Requests", mapOf("state" to "busy", "phone" to name))
             }
             val nv = Visitor(Crypto.randomHex(16), ip, describe(req.header("user-agent") ?: ""), "%04d".format(java.security.SecureRandom().nextInt(10000)))
@@ -390,6 +423,7 @@ class LinkServer(
                         left -= n
                         u.have += n
                         u.lastMs = System.currentTimeMillis()
+                        lastActive = u.lastMs
                     }
                 }
             } catch (e: Exception) {
@@ -456,6 +490,7 @@ class LinkServer(
                 out.write(buf, 0, n)
                 left -= n
                 sentBytes.addAndGet(n.toLong())
+                lastActive = System.currentTimeMillis()
             }
         }
         out.flush()
@@ -469,6 +504,9 @@ class LinkServer(
         /** Largest piece of an upload in one request. */
         const val MAX_CHUNK = 64L shl 20
         const val MAX_UPLOAD = 1L shl 42
+        /** Connections one address may hold at once (a browser uses up to 6). */
+        const val MAX_PER_IP = 12
+        const val HELLOS_PER_MINUTE = 10
         private const val SECURITY = "X-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nCache-Control: no-store\r\nConnection: close\r\n"
         private val PAGE: ByteArray by lazy {
             LinkServer::class.java.getResourceAsStream("/app/nearbox/core/link.html")?.use { it.readBytes() }

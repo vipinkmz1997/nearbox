@@ -198,6 +198,8 @@ class Engine(private val ctx: Context) : EngineListener {
         ticker.scheduleWithFixedDelay({ runCatching { if (discovery != null) maybeSync() } }, 20, 20, TimeUnit.SECONDS)
         // Interrupted sends reconnect by themselves.
         ticker.scheduleWithFixedDelay({ runCatching { reconnectTick() } }, 1, 1, TimeUnit.SECONDS)
+        // A browser link nobody has used for a while closes itself, so it isn't left open by mistake.
+        ticker.scheduleWithFixedDelay({ runCatching { linkIdleCheck() } }, 60, 60, TimeUnit.SECONDS)
         updateShortcuts()
     }
 
@@ -826,6 +828,14 @@ class Engine(private val ctx: Context) : EngineListener {
         refreshLinkAsks()
     }
 
+    private fun linkIdleCheck() {
+        val s = link.value ?: return
+        if (System.currentTimeMillis() - s.lastActive < LINK_IDLE_MS) return
+        if (s.uploads.any { !it.done } || s.visitors.any { it.state == "allowed" && it.connected }) return
+        stopLink()
+        messages.tryEmit("The computer link closed after 30 minutes without use.")
+    }
+
     fun refreshLinkAsks() {
         val asks = link.value?.waiting() ?: emptyList()
         linkAsks.value = asks
@@ -863,5 +873,6 @@ class Engine(private val ctx: Context) : EngineListener {
 
     companion object {
         const val SHARE_CATEGORY = "app.nearbox.SHARE_TARGET"
+        const val LINK_IDLE_MS = 30 * 60_000L
     }
 }
