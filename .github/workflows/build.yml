@@ -288,6 +288,30 @@ jobs:
           git commit -qm "Update downloads [skip ci]"
           git push -q origin HEAD:main
 
+  publish-softies:
+    # Copies the new main builds into github.com/vipinkmz1997/softies (windows/ and android/),
+    # so the showcase repo always has the same installers as downloads/. Only main builds go
+    # there; branch test builds never run this job. Needs the SOFTIES_TOKEN secret (see
+    # docs/softies-upload.md); without it the job says so and does nothing.
+    name: Copy the builds to softies
+    # On a push to main, only after downloads/ was updated. "Run workflow" on main (for example
+    # right after adding the secret) copies what downloads/ already holds.
+    if: >-
+      always() && github.ref == 'refs/heads/main' &&
+      ((github.event_name == 'push' && needs.publish-downloads.result == 'success') ||
+       github.event_name == 'workflow_dispatch')
+    needs: [publish-downloads]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      SOFTIES_TOKEN: ${{ secrets.SOFTIES_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - name: Copy downloads/ to the softies repo
+        run: tools/softies/copy-to-softies.sh
+
   release:
     name: Publish release
     if: startsWith(github.ref, 'refs/tags/v')
